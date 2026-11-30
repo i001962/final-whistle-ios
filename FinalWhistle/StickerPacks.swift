@@ -1577,7 +1577,7 @@ struct ManageStickersView: View {
     /// curly quotes straightened, punctuation dropped) because the
     /// directory and the manifest disagree on the apostrophe in
     /// "Njal's Sticker Pack".
-    private var newDirectoryPacks: [StickerDirectory.DirectoryPack] {
+    private var addableDirectoryPacks: [StickerDirectory.DirectoryPack] {
         guard let directoryPacks else { return [] }
         let installed = Set(store.packs.map { Self.normalizedName($0.title) })
         return directoryPacks.filter { !installed.contains(Self.normalizedName($0.name)) }
@@ -1621,18 +1621,17 @@ struct ManageStickersView: View {
                     }
                 }
             } header: {
-                Text("Packs")
-            } footer: {
-                Text("Swipe left to remove a pack. Removing a pack does not change casts you already sent — those carry the picture in the cast itself. Removing a built-in pack only un-installs your copy; it still shows from the app.")
+                Text("Your packs")
             }
 
-            // New packs from the directory, pulled fresh every time
-            // this hub opens. Installed packs are not listed here:
-            // they are already above, kept on the device. Tap one to
-            // preview its stickers, then import it if you want it.
-            if !newDirectoryPacks.isEmpty {
+            // Packs to add from the directory, pulled fresh every
+            // time this hub opens. Installed packs are not listed
+            // here: they are already above, kept on the device.
+            // Tap one to preview its stickers, then import it if
+            // you want it.
+            if !addableDirectoryPacks.isEmpty {
                 Section {
-                    ForEach(newDirectoryPacks) { entry in
+                    ForEach(addableDirectoryPacks) { entry in
                         NavigationLink(destination: PackPreviewView(entry: entry)) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.name)
@@ -1643,15 +1642,13 @@ struct ManageStickersView: View {
                         }
                     }
                 } header: {
-                    Text("New packs")
-                } footer: {
-                    Text("Packs from the sticker directory. Tap one to preview its stickers, then import it if you want it.")
+                    Text("Add packs")
                 }
             } else if directoryPacks == nil && directoryError == nil {
                 Section {
                     ProgressView("Checking the directory…")
                 } header: {
-                    Text("New packs")
+                    Text("Add packs")
                 }
             }
 
@@ -1667,9 +1664,7 @@ struct ManageStickersView: View {
                     Label("Import a pack", systemImage: "square.and.arrow.down")
                 }
             } header: {
-                Text("Add")
-            } footer: {
-                Text("Add one sticker by image link, or a whole pack from a manifest link. Either way it is saved on this device.")
+                Text("Add by link")
             }
         }
         .scrollContentBackground(.hidden)

@@ -79,6 +79,9 @@ struct RoomView: View {
     let room: ChatRoom
 
     @EnvironmentObject private var identity: IdentityStore
+    /// Observed so a block hides that author's messages at once, and
+    /// unblocking brings them back.
+    @ObservedObject private var moderation = ModerationStore.shared
     /// The sticker store, observed so the tray re-renders whenever
     /// a pack or sticker changes. Without this the tray reads
     /// StickerStore.shared once and stays stale: after a sticker
@@ -133,7 +136,7 @@ struct RoomView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(messages) { cast in
+                        ForEach(messages.filter { !moderation.isBlocked($0.author.fid) }) { cast in
                             RoomMessageRow(
                                 cast: cast,
                                 parent: parentOf(cast),
@@ -436,6 +439,7 @@ private struct RoomMessageRow: View {
     let liked: Bool
     let onLike: () -> Void
     let onReply: () -> Void
+    @Environment(\.openURL) private var openURL
 
     /// A stable color per author, so a name reads as who it is at a
     /// glance (IRC nick colors). The FID hashes to one of six bright
@@ -530,6 +534,21 @@ private struct RoomMessageRow: View {
             }
             Button(action: onLike) {
                 Label(liked ? "Unlike" : "Like", systemImage: liked ? "heart.fill" : "heart")
+            }
+            // Report opens Mail with a report to
+            // finalwhistle@agentmail.to pre-filled; block hides this
+            // author's casts on this device (unblock in Account).
+            Button {
+                if let url = Moderation.reportURL(for: cast) {
+                    openURL(url)
+                }
+            } label: {
+                Label("Report", systemImage: "flag")
+            }
+            Button(role: .destructive) {
+                ModerationStore.shared.block(cast.author)
+            } label: {
+                Label("Block @\(cast.author.displayUsername)", systemImage: "nosign")
             }
             // The time, as an informational row: the full date and
             // time, not the relative "37 min" the feed shows.

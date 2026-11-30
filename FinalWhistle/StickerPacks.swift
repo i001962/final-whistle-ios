@@ -1249,9 +1249,13 @@ struct StickerDirectory: Decodable {
     static let directoryURL = URL(string: "https://vibeshift.onchain.cooking/api/vibeshift/sticker-packs")!
 
     /// Fetch the directory's pack list. A non-2xx status or a bad
-    /// body is a fetch failure, not a pack problem.
+    /// body is a fetch failure, not a pack problem. The cache is
+    /// bypassed on purpose: the directory is the discovery list, and
+    /// a cached copy would hide new packs. Every open of Maintain
+    /// Stickers (and every open of Import a pack) pulls it fresh.
     static func fetch() async throws -> [DirectoryPack] {
-        let (data, response) = try await URLSession.shared.data(from: directoryURL)
+        var request = URLRequest(url: directoryURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw PackImportError.fetchFailed
         }
@@ -1548,6 +1552,13 @@ struct ManageStickersView: View {
     @ObservedObject private var store = StickerStore.shared
     @Environment(\.dismiss) private var dismiss
 
+    /// The directory, pulled fresh every time this hub opens, so a
+    /// pack listed since the last visit shows up below. Installed
+    /// packs are kept on the device and are not re-fetched: the
+    /// directory is only for discovering new ones.
+    @State private var directoryPacks: [StickerDirectory.DirectoryPack]?
+    @State private var directoryError: String?
+
     /// The packs the user installed (their copies, including an
     /// adopted built-in). Removing one just un-installs it.
     private var installedPacks: [StickerPack] { store.packs }
@@ -1557,6 +1568,28 @@ struct ManageStickersView: View {
     private var unadoptedBuiltIns: [StickerPack] {
         let ids = Set(store.packs.map { $0.id.lowercased() })
         return StickerStore.builtInPacks.filter { !ids.contains($0.id.lowercased()) }
+    }
+
+    /// Directory packs the user has not installed yet, so they show
+    /// up here for consideration. Matched by name: the directory
+    /// carries names, not pack ids, and the manifest name becomes
+    /// the installed pack's title. Names are normalized (lowercase,
+    /// curly quotes straightened, punctuation dropped) because the
+    /// directory and the manifest disagree on the apostrophe in
+    /// "Njal's Sticker Pack".
+    private var newDirectoryPacks: [StickerDirectory.DirectoryPack] {
+        guard let directoryPacks else { return [] }
+        let installed = Set(store.packs.map { Self.normalizedName($0.title) })
+        return directoryPacks.filter { !installed.contains(Self.normalizedName($0.name)) }
+    }
+
+    private static func normalizedName(_ name: String) -> String {
+        let straightened = name
+            .replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "“", with: "\"")
+            .replacingOccurrences(of: "”", with: "\"")
+        return straightened.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
     var body: some View {
@@ -1593,6 +1626,35 @@ struct ManageStickersView: View {
                 Text("Swipe left to remove a pack. Removing a pack does not change casts you already sent — those carry the picture in the cast itself. Removing a built-in pack only un-installs your copy; it still shows from the app.")
             }
 
+            // New packs from the directory, pulled fresh every time
+            // this hub opens. Installed packs are not listed here:
+            // they are already above, kept on the device. Tap one to
+            // preview its stickers, then import it if you want it.
+            if !newDirectoryPacks.isEmpty {
+                Section {
+                    ForEach(newDirectoryPacks) { entry in
+                        NavigationLink(destination: PackPreviewView(entry: entry)) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.name)
+                                Text(entry.format)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.fwMuted)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("New packs")
+                } footer: {
+                    Text("Packs from the sticker directory. Tap one to preview its stickers, then import it if you want it.")
+                }
+            } else if directoryPacks == nil && directoryError == nil {
+                Section {
+                    ProgressView("Checking the directory…")
+                } header: {
+                    Text("New packs")
+                }
+            }
+
             Section {
                 NavigationLink {
                     AddStickerView()
@@ -1618,6 +1680,19 @@ struct ManageStickersView: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") { dismiss() }
             }
+        }
+        // The directory is pulled fresh every time this hub opens,
+        // so a pack listed since the last visit shows up under New
+        // packs. A failed fetch just hides that section; Import a
+        // pack still works by link.
+        .task { await loadDirectory() }
+    }
+
+    private func loadDirectory() async {
+        do {
+            directoryPacks = try await StickerDirectory.fetch()
+        } catch {
+            directoryError = "Couldn't load the directory."
         }
     }
 

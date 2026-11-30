@@ -14,6 +14,10 @@ import SwiftUI
 struct FeedView: View {
     @EnvironmentObject private var identity: IdentityStore
     @EnvironmentObject private var feed: FeedStore
+    /// Observed so the feed re-renders when the block list changes:
+    /// blocking someone hides their casts at once, unblocking brings
+    /// them back, without waiting for a refresh.
+    @ObservedObject private var moderation = ModerationStore.shared
     @State private var showingCompose = false
     @State private var replyingTo: Cast?
     @State private var quoting: Cast?
@@ -68,7 +72,7 @@ struct FeedView: View {
                     // the label still act as buttons; taps anywhere else
                     // follow the link.
                     LazyVStack(spacing: 10) {
-                        ForEach(feed.casts) { cast in
+                        ForEach(feed.casts.filter { !moderation.isBlocked($0.author.fid) }) { cast in
                             NavigationLink(value: cast) {
                                 CastRow(
                                     cast: cast,
@@ -164,6 +168,7 @@ struct FeedView: View {
 struct CastRow: View {
     @EnvironmentObject private var identity: IdentityStore
     @EnvironmentObject private var feed: FeedStore
+    @Environment(\.openURL) private var openURL
     let cast: Cast
     let onReply: () -> Void
     let onQuote: () -> Void
@@ -262,6 +267,24 @@ struct CastRow: View {
         // top-level cast. Same lesson as the room rows: the width
         // belongs inside the row.
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Report and block live on a long press, next to reply and
+        // quote: the row itself stays clean. Report opens Mail with a
+        // report to finalwhistle@agentmail.to pre-filled; block hides
+        // this author's casts on this device (unblock in Account).
+        .contextMenu {
+            Button {
+                if let url = Moderation.reportURL(for: cast) {
+                    openURL(url)
+                }
+            } label: {
+                Label("Report", systemImage: "flag")
+            }
+            Button(role: .destructive) {
+                ModerationStore.shared.block(cast.author)
+            } label: {
+                Label("Block @\(cast.author.displayUsername)", systemImage: "nosign")
+            }
+        }
     }
 
     /// Optimistic toggle, Quilcast-style: the heart fills and the count

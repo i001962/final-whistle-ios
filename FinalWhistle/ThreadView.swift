@@ -12,6 +12,9 @@ import SwiftUI
 struct ThreadView: View {
     @EnvironmentObject private var identity: IdentityStore
     @EnvironmentObject private var feed: FeedStore
+    /// Observed so a block hides that author's casts in the thread
+    /// at once, and unblocking brings them back.
+    @ObservedObject private var moderation = ModerationStore.shared
     let cast: Cast
 
     @State private var root: Cast?
@@ -27,7 +30,7 @@ struct ThreadView: View {
             if let root {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(parents) { parent in
+                        ForEach(parents.filter { !moderation.isBlocked($0.author.fid) }) { parent in
                             NavigationLink(value: parent) {
                                 CastRow(
                                     cast: parent,
@@ -66,7 +69,7 @@ struct ThreadView: View {
                             .buttonStyle(.plain)
                         }
 
-                        let replies = root.directReplies ?? []
+                        let replies = (root.directReplies ?? []).filter { !moderation.isBlocked($0.author.fid) }
                         if replies.isEmpty {
                             Text("No replies yet.")
                                 .font(.subheadline)
@@ -186,38 +189,46 @@ struct ThreadNodeView: View {
     let onQuote: (Cast) -> Void
     let onOpenQuote: (Cast) -> Void
     let onReacted: (String) -> Void
+    /// Observed so a block hides this node at once. A blocked
+    /// author's whole node is hidden, children included: replies to
+    /// a blocked user are part of that conversation.
+    @ObservedObject private var moderation = ModerationStore.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            NavigationLink(value: cast) {
-                CastRow(
-                    cast: cast,
-                    onReply: { onReply(cast) },
-                    onQuote: { onQuote(cast) },
-                    onOpenQuote: onOpenQuote,
-                    onReacted: onReacted
-                )
-            }
-            .buttonStyle(.plain)
-            let children = cast.directReplies ?? []
-            if !children.isEmpty {
+        Group {
+            if !moderation.isBlocked(cast.author.fid) {
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(children) { child in
-                        ThreadNodeView(
-                            cast: child,
-                            onReply: onReply,
-                            onQuote: onQuote,
+                    NavigationLink(value: cast) {
+                        CastRow(
+                            cast: cast,
+                            onReply: { onReply(cast) },
+                            onQuote: { onQuote(cast) },
                             onOpenQuote: onOpenQuote,
                             onReacted: onReacted
                         )
                     }
-                }
-                .padding(.leading, 16)
-                .overlay(alignment: .leading) {
-                    Color.fwLine
-                        .frame(width: 1)
-                        .padding(.leading, 8)
-                        .padding(.vertical, 6)
+                    .buttonStyle(.plain)
+                    let children = cast.directReplies ?? []
+                    if !children.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(children) { child in
+                                ThreadNodeView(
+                                    cast: child,
+                                    onReply: onReply,
+                                    onQuote: onQuote,
+                                    onOpenQuote: onOpenQuote,
+                                    onReacted: onReacted
+                                )
+                            }
+                        }
+                        .padding(.leading, 16)
+                        .overlay(alignment: .leading) {
+                            Color.fwLine
+                                .frame(width: 1)
+                                .padding(.leading, 8)
+                                .padding(.vertical, 6)
+                        }
+                    }
                 }
             }
         }

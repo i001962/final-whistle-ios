@@ -280,6 +280,9 @@ private struct AccountRowView: View {
 struct ProfileView: View {
     @EnvironmentObject private var identity: IdentityStore
     @Environment(\.dismiss) private var dismiss
+    /// Observed so the blocked count beside "Blocked users" updates
+    /// when someone is blocked or unblocked.
+    @ObservedObject private var moderation = ModerationStore.shared
     @State private var showingOnboarding = false
 
     var body: some View {
@@ -347,6 +350,17 @@ struct ProfileView: View {
                         } label: {
                             Label("Recovery", systemImage: "key")
                         }
+                        NavigationLink {
+                            BlockedUsersView()
+                        } label: {
+                            HStack {
+                                Label("Blocked users", systemImage: "nosign")
+                                Spacer()
+                                Text("\(moderation.blocked.count)")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.fwMuted)
+                            }
+                        }
                     }
                 }
             }
@@ -368,6 +382,51 @@ struct ProfileView: View {
                 await identity.refreshAuthorization()
             }
         }
+    }
+}
+
+/// The block list: who is blocked, with a way to unblock them.
+/// Blocking hides an author's casts from the feed, threads, and
+/// rooms; unblocking brings them back. Reached from the Account
+/// panel's "Blocked users" row.
+private struct BlockedUsersView: View {
+    @ObservedObject private var moderation = ModerationStore.shared
+
+    var body: some View {
+        List {
+            if moderation.blocked.isEmpty {
+                Section {
+                    Text("Nobody is blocked. Long-press a cast and choose Block to hide someone's posts.")
+                        .foregroundStyle(Color.fwMuted)
+                }
+            } else {
+                Section {
+                    ForEach(moderation.blocked) { user in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(user.displayName?.isEmpty == false ? user.displayName! : user.username)
+                                    .font(.headline)
+                                    .foregroundStyle(Color.fwText)
+                                Text("@\(user.username) · FID \(user.fid)")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.fwMuted)
+                            }
+                            Spacer()
+                            Button("Unblock") {
+                                moderation.unblock(user.fid)
+                            }
+                            .foregroundStyle(Color.fwAccent)
+                        }
+                    }
+                } footer: {
+                    Text("Blocked users' casts are hidden from the feed, threads, and rooms. Unblocking brings them back.")
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.fwBackground)
+        .navigationTitle("Blocked users")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

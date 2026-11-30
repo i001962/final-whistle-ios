@@ -249,14 +249,6 @@ struct ComposeView: View {
                         .foregroundStyle(Color.fwAccentSoft)
                 }
 
-                if showStickerTray {
-                    // The tray keeps its height: without priority
-                    // the editor squeezes it to a clipped row when
-                    // the keyboard is open.
-                    StickerTrayView { url in attachSticker(url: url) }
-                        .layoutPriority(1)
-                }
-
                 // The editor shows the emoji itself, not the
                 // delimiter: while you write, a tapped emoji sits in
                 // the sentence as its picture (WYSIWYG). The text
@@ -374,6 +366,19 @@ struct ComposeView: View {
                     Text(linkError)
                         .font(.footnote)
                         .foregroundStyle(.red)
+                }
+
+                if showStickerTray {
+                    // The tray sits above the footer (the smiley
+                    // toggle), at the bottom by the keyboard — the
+                    // same spot as the room composer. It used to sit
+                    // at the top under the toolbar, and the toolbar
+                    // hid its search field and settings button.
+                    // The tray keeps its height: without priority
+                    // the editor squeezes it to a clipped row when
+                    // the keyboard is open.
+                    StickerTrayView { url in attachSticker(url: url) }
+                        .layoutPriority(1)
                 }
 
                 HStack {

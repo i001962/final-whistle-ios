@@ -436,6 +436,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.final-whistle;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				INFOPLIST_KEY_CFBundleDisplayName = "Final Whistle";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Final Whistle uses Face ID to confirm it is you when switching accounts or showing your recovery key, so only you can access your accounts.";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -460,6 +461,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.final-whistle;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				INFOPLIST_KEY_CFBundleDisplayName = "Final Whistle";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Final Whistle uses Face ID to confirm it is you when switching accounts or showing your recovery key, so only you can access your accounts.";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

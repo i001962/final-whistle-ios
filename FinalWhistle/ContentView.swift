@@ -24,9 +24,11 @@ final class Router: ObservableObject {
 /// for the whole app — back upper left whenever something is open
 /// (thread, profile, room), the /football channel icon there at the
 /// top level, and your profile picture always upper right — plus a
-/// bottom tab bar — Feed, Videos, Rooms, Fantasy. Feed, Videos, and
-/// Rooms are live; Fantasy is a menu first, feed next, so it shows a
-/// placeholder for now. No favourite clubs/countries strip yet.
+/// bottom tab bar — Feed, Videos, Rooms. Fantasy is hidden for v1
+/// (it was a ComingSoon placeholder; a dead tab is a likely App
+/// Store rejection for minimum functionality) and returns when the
+/// FPL mini-league feed is built. No favourite clubs/countries
+/// strip yet.
 ///
 /// LESSON (2026-11-20): the top bar was first built as toolbar items
 /// on the NavigationStack's Group — they silently never rendered (the
@@ -35,14 +37,13 @@ final class Router: ObservableObject {
 /// and the top bar's back chevron (plus swipe-back) is the way out of
 /// a thread.
 enum AppTab: CaseIterable {
-    case feed, videos, rooms, fantasy
+    case feed, videos, rooms
 
     var label: String {
         switch self {
         case .feed: return "Feed"
         case .videos: return "Videos"
         case .rooms: return "Rooms"
-        case .fantasy: return "Fantasy"
         }
     }
 
@@ -51,7 +52,6 @@ enum AppTab: CaseIterable {
         case .feed: return "soccerball"
         case .videos: return "play.rectangle.on.rectangle"
         case .rooms: return "bubble.left.and.bubble.right"
-        case .fantasy: return "star"
         }
     }
 }
@@ -85,14 +85,6 @@ struct ContentView: View {
                 tabStack { VideosView() }
             case .rooms:
                 tabStack { RoomsView() }
-            case .fantasy:
-                tabStack {
-                    ComingSoonView(
-                        icon: "star",
-                        title: "Fantasy",
-                        text: "Your FPL mini leagues will live here, signed in with your Final Whistle account."
-                    )
-                }
             }
 
             tabBar
@@ -229,27 +221,6 @@ struct ContentView: View {
         // dead space eating the feed.
         .padding(.top, 6)
         .padding(.bottom, 2)
-    }
-}
-
-/// A section that has a menu entry but no feed yet.
-// NOTE: the text property is called `text`, not `body` — a stored
-// property named `body` would redeclare View's own `body` and the
-// build fails with "Invalid redeclaration of 'body'".
-private struct ComingSoonView: View {
-    let icon: String
-    let title: String
-    let text: String
-
-    var body: some View {
-        ContentUnavailableView(
-            title,
-            systemImage: icon,
-            description: Text(text)
-        )
-        .foregroundStyle(Color.fwMuted)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.fwBackground)
     }
 }
 

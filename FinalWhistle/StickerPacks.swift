@@ -729,6 +729,16 @@ final class StickerStore: ObservableObject {
         try? store.save(packs)
     }
 
+    /// Reorder the installed packs. The tray shows packs in this
+    /// order, so a reorder here is a reorder there. Called by the
+    /// Stickers hub's List onMove; the hub's Edit button shows the
+    /// drag handles. Built-in packs the user has not adopted are
+    /// not in this list, so they always follow the installed ones.
+    func movePack(fromOffsets: IndexSet, toOffset: Int) {
+        packs.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        try? store.save(packs)
+    }
+
     /// Import a sticker pack from a hosted manifest URL (the
     /// Hypersnap sticker pack format (the spec calls it
     /// farcaster-sticker-pack). The manifest is fetched once,
@@ -1612,6 +1622,9 @@ struct ManageStickersView: View {
                             store.removePack(id: id)
                         }
                     }
+                    .onMove { from, to in
+                        store.movePack(fromOffsets: from, toOffset: to)
+                    }
                     ForEach(unadoptedBuiltIns, id: \.id) { pack in
                         NavigationLink {
                             StickerPackDetailView(packID: pack.id)
@@ -1674,6 +1687,15 @@ struct ManageStickersView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") { dismiss() }
+            }
+            // Reorder the installed packs: the drag handles appear
+            // in edit mode. Only shown when there are two or more
+            // installed packs to order; with one there is nothing
+            // to reorder, and swipe-to-delete already covers removal.
+            if installedPacks.count > 1 {
+                ToolbarItem(placement: .primaryAction) {
+                    EditButton()
+                }
             }
         }
         // The directory is pulled fresh every time this hub opens,

@@ -216,7 +216,7 @@ struct FeedService {
             )
             for message in page.messages {
                 if let fidValue = message.data?.fid, seen.insert(fidValue).inserted {
-                    out.append(FID(value: fidValue))
+                    out.append(FID(fidValue))
                 }
             }
             token = page.nextPageToken

@@ -423,7 +423,7 @@ struct ComposeView: View {
                 // URL is simply not sent.
                 if let uploadedImageURL {
                     HStack {
-                        CachedImage(url: uploadedImageURL)
+                        CachedImage(url: URL(string: uploadedImageURL))
                             .frame(width: 72, height: 72)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         Spacer()

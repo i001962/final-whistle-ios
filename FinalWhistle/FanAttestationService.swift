@@ -8,30 +8,67 @@ import Foundation
 /// club's 3-letter code. A fan follow is a separate Link: type
 /// "follow" to the fan's FID. Do not confuse the two.
 ///
+/// A fan has one favorite club and any number of followed clubs.
+/// The favorite is a Link too, with the type "FAV" plus the club
+/// code (6 chars, inside the 8-char Link type limit), e.g. "FAVLIV"
+/// for Liverpool. Only one favorite Link exists at a time; setting
+/// a new favorite removes the old one. The favorite club is also
+/// kept in the followed set, so it shows in both places.
+///
 /// A Link is not verification. Anyone can claim any club. The UI
 /// labels clubs as self-declared and never shows a verified badge
 /// for club support.
 enum FanAttestationService {
+    /// The Link type for a favorite club: "FAV" plus the 3-letter code.
+    static func favoriteLinkType(for club: Club) -> String {
+        "FAV" + club.code
+    }
+
+    /// The club for a favorite Link type ("FAVxxx"), or nil when the
+    /// type is not a favorite Link.
+    static func club(forFavoriteLinkType type: String) -> Club? {
+        guard type.hasPrefix("FAV") else { return nil }
+        return ClubRegistry.club(forCode: String(type.dropFirst(3)))
+    }
+
     /// The clubs one FID supports, read live from Hypersnap. Only
     /// Links to the registry FID whose type is a known club code
     /// count; a Link with an unknown code (a future club, or a typo)
-    /// is ignored, not shown and not a crash.
+    /// is ignored, not shown and not a crash. Favorite Links
+    /// ("FAVxxx") are not followed clubs; they are read separately.
     static func myClubs(fid: FID) async throws -> [Club] {
-        var out: [Club] = []
+        try await myClubsAndFavorite(fid: fid).clubs
+    }
+
+    /// The favorite club for one FID, read live from Hypersnap, or
+    /// nil when no favorite is set. Shares one scan with myClubs.
+    static func favoriteClub(fid: FID) async throws -> Club? {
+        try await myClubsAndFavorite(fid: fid).favorite
+    }
+
+    /// The followed clubs and the favorite club for one FID, read
+    /// live from Hypersnap in a single scan of linksByFid. Only
+    /// Links to the registry FID count. A 3-letter code is a
+    /// followed club; a "FAVxxx" type is the favorite.
+    static func myClubsAndFavorite(fid: FID) async throws -> (clubs: [Club], favorite: Club?) {
+        var clubs: [Club] = []
+        var favorite: Club?
         var token: String? = nil
         repeat {
             let page = try await FeedService.linksByFid(fid: fid, pageToken: token)
             for message in page.messages {
                 guard let body = message.data?.linkBody,
                       body.targetFid?.value == FansRegistry.targetFID,
-                      let type = body.type,
-                      let club = ClubRegistry.club(forCode: type),
-                      !out.contains(club) else { continue }
-                out.append(club)
+                      let type = body.type else { continue }
+                if let club = ClubRegistry.club(forCode: type), !clubs.contains(club) {
+                    clubs.append(club)
+                } else if favorite == nil, let club = club(forFavoriteLinkType: type) {
+                    favorite = club
+                }
             }
             token = page.nextPageToken
         } while token != nil && !token!.isEmpty
-        return out.sorted { $0.name < $1.name }
+        return (clubs.sorted { $0.name < $1.name }, favorite)
     }
 
     /// Reconcile the signed-in fan's clubs to the desired set. Writes
@@ -52,8 +89,11 @@ enum FanAttestationService {
     ) async -> (failed: [Club], error: Error?) {
         guard let fid = identity.record?.fid else { return ([], IdentityStore.IdentityError.notSignedIn) }
         let current: [Club]
+        let favorite: Club?
         do {
-            current = try await myClubs(fid: fid)
+            let read = try await myClubsAndFavorite(fid: fid)
+            current = read.clubs
+            favorite = read.favorite
         } catch {
             return ([], error)
         }
@@ -79,7 +119,68 @@ enum FanAttestationService {
                 if firstError == nil { firstError = error }
             }
         }
+        // Unfollowing the favorite clears it: a favorite is always
+        // followed, so it cannot survive outside the followed set.
+        if let favorite, !desiredCodes.contains(favorite.code) {
+            do {
+                _ = try await identity.link(type: favoriteLinkType(for: favorite), targetFID: FansRegistry.targetFID, remove: true)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
         return (failed, firstError)
+    }
+
+    /// Set the favorite club. Writes one "FAVxxx" LinkAdd for the
+    /// new favorite and one LinkRemove for the old favorite, so only
+    /// one favorite exists at a time. The favorite club is also
+    /// added to the followed set when it is not already there, so a
+    /// favorite is always followed. Pass nil to clear the favorite
+    /// without changing the followed clubs. Returns the first error,
+    /// if any; the caller re-reads from the node to confirm.
+    ///
+    /// MainActor: IdentityStore is @MainActor, so its `record` and
+    /// `link` are main-actor-isolated.
+    @MainActor
+    static func setFavorite(
+        identity: IdentityStore, favorite: Club?
+    ) async -> Error? {
+        guard let fid = identity.record?.fid else { return IdentityStore.IdentityError.notSignedIn }
+        let current: Club?
+        let followed: [Club]
+        do {
+            let read = try await myClubsAndFavorite(fid: fid)
+            current = read.favorite
+            followed = read.clubs
+        } catch {
+            return error
+        }
+        // Nothing to do when the favorite is unchanged.
+        if current == favorite { return nil }
+        // Remove the old favorite Link.
+        if let old = current {
+            do {
+                _ = try await identity.link(type: favoriteLinkType(for: old), targetFID: FansRegistry.targetFID, remove: true)
+            } catch {
+                return error
+            }
+        }
+        guard let favorite else { return nil }
+        // Add the new favorite Link.
+        do {
+            _ = try await identity.link(type: favoriteLinkType(for: favorite), targetFID: FansRegistry.targetFID)
+        } catch {
+            return error
+        }
+        // A favorite is always followed.
+        if !followed.contains(favorite) {
+            do {
+                _ = try await identity.link(type: favorite.code, targetFID: FansRegistry.targetFID)
+            } catch {
+                return error
+            }
+        }
+        return nil
     }
 
     /// The FIDs that declared one club, newest first by the node's

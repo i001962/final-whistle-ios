@@ -55,17 +55,21 @@ final class FanDirectory: ObservableObject {
     }
 }
 
-/// The Fans tab: my clubs, then the clubs grouped by league with
-/// their fan counts. Tap a club row to pick it or unpick it: the
-/// checkmark shows it is one of my clubs. Tap the chevron to open
-/// that club's fan list. A fan with no clubs yet sees "Tap the
-/// clubs you support" and picks straight from the list; there is no
-/// need to find Edit first.
+/// The Fans tab: my favorite club and my followed clubs, then the
+/// clubs grouped by league with their fan counts and fan faces.
+/// Tap a club row to follow it or unfollow it: the checkmark shows
+/// it is one of my clubs. Tap the star to make it my favorite (one
+/// favorite at a time). Tap the chevron to open that club's fan
+/// list. A fan with no clubs yet sees "Tap the clubs you support"
+/// and picks straight from the list; there is no need to find Edit
+/// first. A club row shows the faces of its fans; tap a face to
+/// open that fan's profile.
 struct FansView: View {
     @EnvironmentObject private var identity: IdentityStore
     @EnvironmentObject private var router: Router
     @StateObject private var directory = FanDirectory()
     @State private var myClubs: [Club] = []
+    @State private var favoriteClub: Club?
     @State private var showingPicker = false
     @State private var showingSignIn = false
     @State private var failed: String?
@@ -118,9 +122,35 @@ struct FansView: View {
                 .fontWeight(.semibold)
                 .foregroundStyle(Color.fwAccentSoft)
             }
-            if identity.record != nil, !myClubs.isEmpty {
-                ClubChipRow(clubs: myClubs)
-                    .accessibilityLabel("My clubs: \(myClubs.map { $0.name }.joined(separator: ", "))")
+            if identity.record != nil, !myClubs.isEmpty || favoriteClub != nil {
+                if let favorite = favoriteClub {
+                    NavigationLink(value: favorite) {
+                        HStack(spacing: 10) {
+                            CachedImage(url: favorite.crestURL)
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.fwLine, lineWidth: 1))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Favorite")
+                                    .font(.caption)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Color.fwLime)
+                                Text(favorite.name)
+                                    .font(.headline)
+                                    .foregroundStyle(Color.fwText)
+                            }
+                            Spacer()
+                            Image(systemName: "star.fill")
+                                .foregroundStyle(Color.fwLime)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Favorite club: \(favorite.name)")
+                }
+                if !myClubs.isEmpty {
+                    ClubChipRow(clubs: myClubs)
+                        .accessibilityLabel("My clubs: \(myClubs.map { $0.name }.joined(separator: ", "))")
+                }
             } else if identity.record != nil {
                 // First time here with no clubs: say what to do.
                 // The list below is tappable, so the fan picks
@@ -157,7 +187,9 @@ struct FansView: View {
                 ClubRow(
                     club: club,
                     isSelected: myClubs.contains(club),
+                    isFavorite: favoriteClub == club,
                     onToggle: { await toggleClub(club) },
+                    onFavorite: { await setFavoriteClub(club) },
                     directory: directory
                 )
             }
@@ -195,11 +227,29 @@ struct FansView: View {
     private func loadMyClubs() async {
         guard let fid = identity.record?.fid else {
             myClubs = []
+            favoriteClub = nil
             return
         }
-        if let clubs = try? await FanAttestationService.myClubs(fid: fid) {
-            myClubs = clubs
+        if let read = try? await FanAttestationService.myClubsAndFavorite(fid: fid) {
+            myClubs = read.clubs
+            favoriteClub = read.favorite
         }
+    }
+
+    /// Set the favorite club, straight from a row's star. One
+    /// favorite at a time; tapping the star on the current favorite
+    /// clears it. The favorite is also followed. Signed-out fans
+    /// are sent to sign in instead of writing.
+    private func setFavoriteClub(_ club: Club) async {
+        guard identity.record != nil else {
+            showingSignIn = true
+            return
+        }
+        let next: Club? = (favoriteClub == club) ? nil : club
+        if let error = await FanAttestationService.setFavorite(identity: identity, favorite: next) {
+            failed = error.localizedDescription
+        }
+        await loadMyClubs()
     }
 
     /// Save the picked clubs. Only changed clubs are written; the
@@ -210,10 +260,7 @@ struct FansView: View {
         if let error = result.error {
             failed = error.localizedDescription
         }
-        if let fid = identity.record?.fid,
-           let clubs = try? await FanAttestationService.myClubs(fid: fid) {
-            myClubs = clubs
-        }
+        await loadMyClubs()
         if !result.failed.isEmpty {
             failed = "Could not save \(result.failed.map { $0.name }.joined(separator: ", "))"
         }
@@ -223,55 +270,86 @@ struct FansView: View {
 /// One club row: crest, name, fan count when loaded, and a
 /// checkmark when it is one of my clubs. Tap the row to pick or
 /// unpick the club; tap the chevron to open its fan list. The count
-/// loads lazily when the row appears, and only for visible rows;
-/// nothing is shown until it loads.
+/// A club row: crest, name, fan count, a star for the favorite,
+/// and a checkmark for followed. Tap the row to follow or unfollow;
+/// tap the star to make it the favorite. Below, the faces of its
+/// fans: tap a face to open that fan's profile. The fan count and
+/// the fan faces load lazily when the row appears, and only for
+/// visible rows; nothing is shown until it loads.
 private struct ClubRow: View {
     let club: Club
     let isSelected: Bool
+    let isFavorite: Bool
     let onToggle: () async -> Void
+    let onFavorite: () async -> Void
     @ObservedObject var directory: FanDirectory
+    @EnvironmentObject private var router: Router
     @State private var loading = false
     @State private var toggling = false
+    @State private var favoriting = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            // Tap to pick or unpick. The checkmark shows the state.
-            Button {
-                guard !toggling else { return }
-                toggling = true
-                Task {
-                    await onToggle()
-                    toggling = false
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    CachedImage(url: club.crestURL)
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    Text(club.name)
-                        .font(.headline)
-                        .foregroundStyle(Color.fwText)
-                    Spacer()
-                    if let count = directory.fanCount(for: club) {
-                        Text("\(count)")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.fwMuted)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 0) {
+                // Tap to pick or unpick. The checkmark shows the state.
+                Button {
+                    guard !toggling else { return }
+                    toggling = true
+                    Task {
+                        await onToggle()
+                        toggling = false
                     }
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? Color.fwLime : Color.fwMuted)
+                } label: {
+                    HStack(spacing: 12) {
+                        CachedImage(url: club.crestURL)
+                            .frame(width: 36, height: 36)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Text(club.name)
+                            .font(.headline)
+                            .foregroundStyle(Color.fwText)
+                        Spacer()
+                        if let count = directory.fanCount(for: club) {
+                            Text("\(count)")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.fwMuted)
+                        }
+                        // The star makes this club the favorite.
+                        // One favorite at a time.
+                        Button {
+                            guard !favoriting else { return }
+                            favoriting = true
+                            Task {
+                                await onFavorite()
+                                favoriting = false
+                            }
+                        } label: {
+                            Image(systemName: isFavorite ? "star.fill" : "star")
+                                .font(.title3)
+                                .foregroundStyle(isFavorite ? Color.fwLime : Color.fwMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(favoriting)
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? Color.fwLime : Color.fwMuted)
+                    }
                 }
+                .buttonStyle(.plain)
+                .disabled(toggling)
+                // The chevron opens the fan list for this club.
+                NavigationLink(value: club) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(Color.fwMuted)
+                        .padding(.leading, 8)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .disabled(toggling)
-            // The chevron opens the fan list for this club.
-            NavigationLink(value: club) {
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(Color.fwMuted)
-                    .padding(.leading, 8)
+            // The faces of the fans: affinity at a glance. Tap a
+            // face to open that fan's profile.
+            if let fans = directory.fansByClub[club.id], !fans.isEmpty {
+                FanFaceStack(fans: fans, directory: directory)
             }
-            .buttonStyle(.plain)
         }
         .padding(12)
         .background(Color.fwPanel, in: RoundedRectangle(cornerRadius: 16))
@@ -279,8 +357,63 @@ private struct ClubRow: View {
         .task {
             guard !loading, directory.fanCount(for: club) == nil else { return }
             loading = true
-            _ = try? await directory.loadFans(for: club)
+            if let fans = try? await directory.loadFans(for: club) {
+                // Load the first few faces so the row shows who is here.
+                for fid in fans.prefix(5) {
+                    await directory.loadUser(fid: fid)
+                }
+            }
             loading = false
+        }
+    }
+}
+
+/// A row of fan faces for one club: up to five overlapping circles,
+/// each opening that fan's profile when tapped. A face is the fan's
+/// profile picture when one is set, otherwise their initial.
+private struct FanFaceStack: View {
+    let fans: [FID]
+    @ObservedObject var directory: FanDirectory
+    @EnvironmentObject private var router: Router
+
+    var body: some View {
+        HStack(spacing: -8) {
+            ForEach(fans.prefix(5), id: \.value) { fid in
+                Button {
+                    router.openProfile(fid)
+                } label: {
+                    fanFace(fid: fid)
+                }
+                .buttonStyle(.plain)
+            }
+            if fans.count > 5 {
+                Text("+\(fans.count - 5)")
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.fwMuted)
+                    .padding(.leading, 12)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fanFace(fid: FID) -> some View {
+        if let pfp = directory.users[fid.value]?.pfpURL {
+            CachedImage(url: pfp)
+                .frame(width: 28, height: 28)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color.fwBackground, lineWidth: 2))
+        } else {
+            let label = directory.users[fid.value]?.displayName
+                ?? directory.users[fid.value]?.username
+                ?? "?"
+            Text(String(label.prefix(1)).uppercased())
+                .font(.caption)
+                .fontWeight(.bold)
+                .foregroundStyle(Color.fwText)
+                .frame(width: 28, height: 28)
+                .background(Color.fwPanelSoft, in: Circle())
+                .overlay(Circle().stroke(Color.fwBackground, lineWidth: 2))
         }
     }
 }

@@ -88,27 +88,50 @@ enum ImageUploadService {
             )
         )
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw UploadError.badResponse
+            throw UploadError.badResponse(status: (response as? HTTPURLResponse)?.statusCode, serverMessage: Self.serverMessage(from: data))
         }
         struct ImageUploadResponse: Decodable {
             let url: String
         }
         guard let decoded = try? JSONDecoder().decode(ImageUploadResponse.self, from: data),
               decoded.url.hasPrefix("https://") else {
-            throw UploadError.badResponse
+            throw UploadError.badResponse(status: nil, serverMessage: nil)
         }
         return decoded.url
     }
 
+    /// The server's own error text, if it sent one. The provider
+    /// answers errors as {"error": ..., "message": ...}; surfacing
+    /// that message beats the generic "did not return a link", which
+    /// hides whether the failure was the key (401), the signer
+    /// (403), the file type (415), or the size (413).
+    private static func serverMessage(from data: Data) -> String? {
+        struct ServerError: Decodable {
+            let message: String?
+        }
+        guard let decoded = try? JSONDecoder().decode(ServerError.self, from: data),
+              let message = decoded.message, !message.isEmpty else { return nil }
+        return message
+    }
+
     enum UploadError: Error, LocalizedError {
         case notConfigured
-        case badResponse
+        case badResponse(status: Int?, serverMessage: String?)
 
         var errorDescription: String? {
             switch self {
             case .notConfigured:
                 return "Photo upload is not configured yet (no API key in this build)."
-            case .badResponse:
+            case .badResponse(let status, let serverMessage):
+                if let serverMessage {
+                    if let status {
+                        return "Photo upload failed (\(status)): \(serverMessage)"
+                    }
+                    return "Photo upload failed: \(serverMessage)"
+                }
+                if let status {
+                    return "Photo upload failed (HTTP \(status))."
+                }
                 return "The photo upload did not return a link."
             }
         }

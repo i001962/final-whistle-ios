@@ -104,6 +104,17 @@ struct SnapDefinition: Identifiable, Hashable {
     var response: SnapResponse?
 
     static let pollURL = URL(string: "https://final-whistle.app/snaps/poll")!
+
+    // Identity is the id: two definitions with the same id are the
+    // same snap. The conformance is manual because the response is
+    // not Hashable, so it is ignored (as is the source).
+    static func == (lhs: SnapDefinition, rhs: SnapDefinition) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
 }
 
 // MARK: - Snap shared state (local, per snap instance)
@@ -124,28 +135,22 @@ final class SnapStateStore {
     private init() {}
 
     func sharedSet(snap: String, key: String, fid: Int64, value: String) {
-        lock.lock(); defer { lock.unlock() }
-        shared[snap, default: [:]][key, default: [:]][fid] = value
+        lock.withLock { shared[snap, default: [:]][key, default: [:]][fid] = value }
     }
     func sharedAll(snap: String, key: String) -> [Int64: String] {
-        lock.lock(); defer { lock.unlock() }
-        return shared[snap]?[key] ?? [:]
+        lock.withLock { shared[snap]?[key] ?? [:] }
     }
     func sharedCount(snap: String, key: String) -> Int64 {
-        lock.lock(); defer { lock.unlock() }
-        return Int64(shared[snap]?[key]?.count ?? 0)
+        lock.withLock { Int64(shared[snap]?[key]?.count ?? 0) }
     }
     func sharedByFid(snap: String, key: String, fid: Int64) -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return shared[snap]?[key]?[fid]
+        lock.withLock { shared[snap]?[key]?[fid] }
     }
     func userSet(snap: String, fid: Int64, key: String, value: String) {
-        lock.lock(); defer { lock.unlock() }
-        user[snap, default: [:]][fid, default: [:]][key] = value
+        lock.withLock { user[snap, default: [:]][fid, default: [:]][key] = value }
     }
     func userGet(snap: String, fid: Int64, key: String) -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return user[snap]?[fid]?[key]
+        lock.withLock { user[snap]?[fid]?[key] }
     }
 }
 
@@ -917,13 +922,17 @@ final class SnapRuntime {
     }
 
     private func binary(_ op: String, _ l: SnapExpr, _ r: SnapExpr, env: Env) throws -> SnapValue {
-        // Short-circuit && and ||
+        // Short-circuit && and ||. The left side is bound first: `!try`
+        // is not valid in an `if` condition, so the value is named
+        // before it is negated.
         if op == "&&" {
-            if !try eval(l, env: env).asBool { return .bool(false) }
+            let lv = try eval(l, env: env)
+            if !lv.asBool { return .bool(false) }
             return .bool(try eval(r, env: env).asBool)
         }
         if op == "||" {
-            if try eval(l, env: env).asBool { return .bool(true) }
+            let lv = try eval(l, env: env)
+            if lv.asBool { return .bool(true) }
             return .bool(try eval(r, env: env).asBool)
         }
         let lv = try eval(l, env: env)
@@ -1125,9 +1134,7 @@ enum SnapFetcher {
     private static let lock = NSLock()
 
     static func cached(_ url: URL) -> SnapDefinition?? {
-        lock.lock(); defer { lock.unlock() }
-        if let v = cache[url.absoluteString] { return v }
-        return nil
+        lock.withLock { cache[url.absoluteString] }
     }
 
     static func fetch(url: URL) async -> SnapDefinition? {
@@ -1138,7 +1145,7 @@ enum SnapFetcher {
         } else {
             def = await fetchRemote(url: url)
         }
-        lock.lock(); cache[url.absoluteString] = def; lock.unlock()
+        lock.withLock { cache[url.absoluteString] = def }
         return def
     }
 
@@ -1310,28 +1317,37 @@ struct SnapCardView: View {
         isLoading = false
     }
 
-    @ViewBuilder
-    private func renderElement(id: String, spec: SnapRenderSpec) -> some View {
-        if let el = spec.elements[id] {
-            switch el.type {
-            case "stack":
-                let gap = CGFloat(intProp(el, "gap", 8))
-                let pad = CGFloat(intProp(el, "padding", 0))
+    /// Renders one element by id. Returns AnyView, not `some View`:
+    /// the stack case recurses into renderElement, and a recursive
+    /// `@ViewBuilder` returning `some View` makes the opaque type
+    /// define itself (the compiler cannot resolve the concrete type).
+    /// Type-erasing each branch to AnyView breaks the cycle.
+    private func renderElement(id: String, spec: SnapRenderSpec) -> AnyView {
+        guard let el = spec.elements[id] else { return AnyView(EmptyView()) }
+        switch el.type {
+        case "stack":
+            let gap = CGFloat(intProp(el, "gap", 8))
+            let pad = CGFloat(intProp(el, "padding", 0))
+            return AnyView(
                 VStack(alignment: .leading, spacing: gap) {
                     ForEach(el.children, id: \.self) { child in
                         renderElement(id: child, spec: spec)
                     }
                 }
                 .padding(pad)
-            case "text":
+            )
+        case "text":
+            return AnyView(
                 Text(stringProp(el, "value", ""))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color(hex: "#f4f6ff"))
-            case "bar_chart":
-                barChart(el)
-            case "toggle_group":
-                toggleGroup(el)
-            case "button":
+            )
+        case "bar_chart":
+            return AnyView(barChart(el))
+        case "toggle_group":
+            return AnyView(toggleGroup(el))
+        case "button":
+            return AnyView(
                 Button {
                     Task { await onButton(el) }
                 } label: {
@@ -1344,11 +1360,13 @@ struct SnapCardView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
-            default:
+            )
+        default:
+            return AnyView(
                 Text("Unsupported snap element: \(el.type)")
                     .font(.system(size: 12))
                     .foregroundStyle(Color(hex: "#a6abd0"))
-            }
+            )
         }
     }
 

@@ -13,6 +13,13 @@ final class Router: ObservableObject {
     func openProfile(_ fid: FID) {
         path.append(fid)
     }
+
+    /// Open the fan list for a club. The Fans tab declares
+    /// `.navigationDestination(for: Club.self)`, so appending the
+    /// club pushes the FanListView for it.
+    func openClub(_ club: Club) {
+        path.append(club)
+    }
 }
 
 /// The app opens straight onto the /football channel feed. No identity

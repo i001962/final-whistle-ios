@@ -22,6 +22,15 @@ enum CastMedia {
         if ["png", "jpg", "jpeg", "gif", "webp", "avif"].contains(ext) {
             return true
         }
+        // Castrater Storage public files have no extension (the URL
+        // is /v1/public/files/file_<uuid>), but the files Final
+        // Whistle uploads there are images (pfp + message photos).
+        // Without this, an uploaded photo lands in linkEmbedURLs
+        // and renders as a link preview card — title, description,
+        // domain — instead of the photo itself.
+        if url.host == "storage.castrater.xyz" && url.path.hasPrefix("/v1/public/files/") {
+            return true
+        }
         return url.host == "imagedelivery.net" || url.host == "i.imgur.com"
     }
 

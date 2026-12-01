@@ -374,10 +374,22 @@ struct LinkPreviewView: View {
     let url: URL
     @State private var metadata: LPLinkMetadata?
     @State private var failed = false
+    @State private var fullscreenImage: FullscreenImageItem?
+
+    /// Castrater's public file URLs do not carry an extension, so
+    /// LinkPresentation treats photos as file cards and exposes the
+    /// storage ID, type, size, and host below the picture. When the
+    /// preview confirms image content, show it as a clean photo instead.
+    private var isCastraterImage: Bool {
+        url.host?.lowercased() == "storage.castrater.xyz"
+            && metadata?.imageProvider != nil
+    }
 
     var body: some View {
         Group {
-            if let metadata {
+            if isCastraterImage {
+                EmbedImageView(url: url, onTap: { fullscreenImage = FullscreenImageItem(url: $0) })
+            } else if let metadata {
                 // No fixed height: the card sizes itself to the link.
                 // A YouTube video wants a tall card (thumbnail + title)
                 // and a plain article wants a short one; forcing both
@@ -418,8 +430,19 @@ struct LinkPreviewView: View {
                 .padding(.horizontal, 12)
             }
         }
-        .background(Color.fwPanelSoft, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.fwLine, lineWidth: 1))
+        .background {
+            if !isCastraterImage {
+                RoundedRectangle(cornerRadius: 12).fill(Color.fwPanelSoft)
+            }
+        }
+        .overlay {
+            if !isCastraterImage {
+                RoundedRectangle(cornerRadius: 12).stroke(Color.fwLine, lineWidth: 1)
+            }
+        }
+        .fullScreenCover(item: $fullscreenImage) { item in
+            FullScreenImageView(url: item.url)
+        }
         .task { await load() }
     }
 

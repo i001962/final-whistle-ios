@@ -52,6 +52,24 @@ enum CastMedia {
         guard string.hasSuffix("/original") else { return url }
         return URL(string: String(string.dropLast("/original".count)) + "/\(variant)") ?? url
     }
+
+    /// The poster frame for a Farcaster video embed. stream.farcaster.xyz
+    /// redirects a `/v1/video/<id>.m3u8` to a signed Cloudflare Stream
+    /// manifest (`.../<token>/manifest/video.m3u8`); the same signed URL
+    /// with that suffix swapped for `/thumbnails/thumbnail.jpg` is the
+    /// poster JPEG. The token expires, so the redirect is followed at
+    /// display time, not baked in. Returns nil for any other host, or
+    /// when the redirect does not land on a Cloudflare manifest.
+    static func streamThumbnailURL(for url: URL) async -> URL? {
+        guard url.host == "stream.farcaster.xyz" else { return nil }
+        guard let (_, response) = try? await URLSession.shared.data(from: url),
+              let finalURL = response.url,
+              finalURL.host?.hasSuffix("cloudflarestream.com") == true,
+              finalURL.path.hasSuffix("/manifest/video.m3u8") else { return nil }
+        let thumb = finalURL.absoluteString.replacingOccurrences(
+            of: "/manifest/video.m3u8", with: "/thumbnails/thumbnail.jpg")
+        return URL(string: thumb)
+    }
 }
 
 extension Cast {
@@ -273,32 +291,52 @@ private struct EmbedImageTile: View {
     }
 }
 
-/// A video embed: no inline player yet (the node gives no poster or
-/// size), so a tile with a play button that opens the video in Safari.
-/// Quilcast plays inline; this is the v1 stand-in, noted in the file.
+/// A video embed: no inline player yet, so a tile that opens the
+/// video in Safari. For Farcaster's own video host
+/// (stream.farcaster.xyz) the tile shows the video's poster frame:
+/// the host redirects to a signed Cloudflare Stream manifest, and
+/// the same signed URL with `/manifest/video.m3u8` swapped for
+/// `/thumbnails/thumbnail.jpg` is the poster (verified live: a real
+/// JPEG). Other hosts have no known poster, so they keep the play
+/// button on a dark panel.
 private struct EmbedVideoTile: View {
     let url: URL
+    @State private var thumbnailURL: URL?
 
     var body: some View {
         Link(destination: url) {
             ZStack {
-                Color.fwPanelSoft
-                VStack(spacing: 6) {
-                    Image(systemName: "play.circle.fill")
-                        .font(.largeTitle)
-                        .foregroundStyle(Color.fwText)
-                    Text(url.host ?? url.absoluteString)
-                        .font(.caption)
-                        .foregroundStyle(Color.fwMuted)
-                        .lineLimit(1)
+                if let thumbnailURL {
+                    CachedImage(url: thumbnailURL)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Color.fwPanelSoft
                 }
-                .padding()
+                // The play button reads on top of the poster or the
+                // panel, so a video never looks like a still photo.
+                Image(systemName: "play.circle.fill")
+                    .font(.largeTitle)
+                    .foregroundStyle(.white)
+                    .shadow(radius: 4)
+                if thumbnailURL == nil {
+                    VStack(spacing: 6) {
+                        Spacer()
+                        Text(url.host ?? url.absoluteString)
+                            .font(.caption)
+                            .foregroundStyle(Color.fwMuted)
+                            .lineLimit(1)
+                    }
+                    .padding()
+                }
             }
         }
         .buttonStyle(.plain)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.fwLine, lineWidth: 1))
         .accessibilityLabel("Video, \(url.host ?? "link")")
+        .task(id: url) {
+            thumbnailURL = await CastMedia.streamThumbnailURL(for: url)
+        }
     }
 }
 

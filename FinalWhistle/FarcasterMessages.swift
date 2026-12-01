@@ -204,6 +204,36 @@ enum FarcasterMessages {
         )
     }
 
+    /// A LinkBody: field 1 is the link type as a string, field 3 is
+    /// the target FID as a varint. displayTimestamp (field 2) is
+    /// omitted. Verified against the Python reference in hs.py
+    /// follow: LinkBody(type="follow", target_fid=<fid>), MessageData
+    /// type 5, link_body field 14. A custom type is length-validated
+    /// only (1-8 chars, no allowlist); "attest" (6) passed live on
+    /// 2026-12-01, "successor" (9) would fail on length.
+    static func linkBody(type: String, targetFID: UInt64) -> Data {
+        var body = Data()
+        body.append(Protobuf.stringField(1, type))
+        body.append(Protobuf.varintField(3, targetFID))
+        return body
+    }
+
+    /// A LinkAdd (type 5) or LinkRemove (type 6) carrying a LinkBody
+    /// on field 14. The same triple (fid, targetFID, type) adds and
+    /// removes: last write wins by timestamp. Club attestation is a
+    /// LinkAdd with type = the club's 3-letter code and targetFID =
+    /// the Fans registry FID; a fan follow is type "follow" with the
+    /// fan's FID as target. Do not confuse the two: different targets,
+    /// different types.
+    static func linkData(
+        fid: UInt64, timestamp: UInt32, type: String, targetFID: UInt64, remove: Bool
+    ) -> Data {
+        messageData(
+            type: remove ? 6 : 5, fid: fid, timestamp: timestamp,
+            bodyField: 14, body: linkBody(type: type, targetFID: targetFID)
+        )
+    }
+
     // MARK: - UserDataAdd (type 11)
 
     /// UserDataBody fields: type 1 (1 pfp, 2 display, 3 bio), value 2.

@@ -756,6 +756,21 @@ final class IdentityStore: ObservableObject {
         return try await HypersnapClient.submitSigned(data: data, fid: fid.value, signerSeed: seed)
     }
 
+    /// Add or remove a Link. Returns the message hash. The type and
+    /// target decide what the Link means: a club code to the Fans
+    /// registry FID attests support for that club; "follow" to a fan's
+    /// FID follows that fan. Last write wins by timestamp, so a
+    /// LinkRemove with the same triple undoes a LinkAdd.
+    func link(type: String, targetFID: UInt64, remove: Bool = false) async throws -> String {
+        guard let fid = record?.fid else { throw IdentityError.notSignedIn }
+        let seed = try signerSeed()
+        let data = FarcasterMessages.linkData(
+            fid: fid.value, timestamp: Date().farcasterEpoch,
+            type: type, targetFID: targetFID, remove: remove
+        )
+        return try await HypersnapClient.submitSigned(data: data, fid: fid.value, signerSeed: seed)
+    }
+
     /// Set a profile field: a UserDataAdd (type 11) with the field's
     /// type (1 pfp, 2 display name, 3 bio, 5 website) and its value.
     /// The pfp value is a public image URL, not an upload — the image

@@ -37,13 +37,14 @@ final class Router: ObservableObject {
 /// and the top bar's back chevron (plus swipe-back) is the way out of
 /// a thread.
 enum AppTab: CaseIterable {
-    case feed, videos, rooms
+    case feed, videos, rooms, fans
 
     var label: String {
         switch self {
         case .feed: return "Feed"
         case .videos: return "Videos"
         case .rooms: return "Rooms"
+        case .fans: return "Fans"
         }
     }
 
@@ -52,6 +53,7 @@ enum AppTab: CaseIterable {
         case .feed: return "soccerball"
         case .videos: return "play.rectangle.on.rectangle"
         case .rooms: return "bubble.left.and.bubble.right"
+        case .fans: return "person.2"
         }
     }
 }
@@ -85,6 +87,8 @@ struct ContentView: View {
                 tabStack { VideosView() }
             case .rooms:
                 tabStack { RoomsView() }
+            case .fans:
+                tabStack { FansView() }
             }
 
             tabBar

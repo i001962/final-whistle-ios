@@ -1,0 +1,489 @@
+import SwiftUI
+
+/// Fans: self-attested club support, discovery, and follows.
+///
+/// The Link on Hypersnap is the source. Local state is a cache:
+/// on sign-in the app re-reads linksByFid and reconciles. Clubs are
+/// labelled self-declared; there is no verified badge for club
+/// support, and no credibility score.
+@MainActor
+final class FanDirectory: ObservableObject {
+    /// Fan FIDs per club, cached per session. A club's entry is the
+    /// full paginated list, so opening the fan list reuses it.
+    @Published private(set) var fansByClub: [String: [FID]] = [:]
+    /// Fan profile details, by FID.
+    @Published private(set) var users: [UInt64: UserResponse.User] = [:]
+    /// A fan's clubs, by FID. Loaded per row, best-effort.
+    @Published private(set) var clubsByFan: [UInt64: [Club]] = [:]
+
+    /// Fan count for a club, when loaded. Nil means not yet loaded:
+    /// show nothing, not "0".
+    func fanCount(for club: Club) -> Int? {
+        fansByClub[club.id]?.count
+    }
+
+    /// Load a club's fan FIDs (paginated, deduplicated). Cached: a
+    /// second call for the same club returns the cache.
+    func loadFans(for club: Club) async throws -> [FID] {
+        if let cached = fansByClub[club.id] { return cached }
+        let fids = try await FanAttestationService.fans(for: club)
+        fansByClub[club.id] = fids
+        return fids
+    }
+
+    /// Refresh a club's fan list from the node (after a remove, the
+    /// fan must disappear on next refresh; do not rely on cache).
+    func refreshFans(for club: Club) async throws -> [FID] {
+        let fids = try await FanAttestationService.fans(for: club)
+        fansByClub[club.id] = fids
+        return fids
+    }
+
+    func loadUser(fid: FID) async {
+        if users[fid.value] != nil { return }
+        if let user = try? await FeedService.user(fid: fid) {
+            users[fid.value] = user
+        }
+    }
+
+    func loadClubs(fid: FID) async {
+        if clubsByFan[fid.value] != nil { return }
+        if let clubs = try? await FanAttestationService.myClubs(fid: fid) {
+            clubsByFan[fid.value] = clubs
+        }
+    }
+}
+
+/// The Fans tab: my clubs, then the 20 Premier League clubs with
+/// their fan counts. Tap a club to open its fan list.
+struct FansView: View {
+    @EnvironmentObject private var identity: IdentityStore
+    @EnvironmentObject private var router: Router
+    @StateObject private var directory = FanDirectory()
+    @State private var myClubs: [Club] = []
+    @State private var showingPicker = false
+    @State private var showingSignIn = false
+    @State private var failed: String?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                myClubsSection
+                clubListSection
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .refreshable { await loadMyClubs() }
+        .background(Color.fwBackground)
+        .sheet(isPresented: $showingPicker) {
+            ClubPickerView(selected: myClubs) { chosen in
+                await saveClubs(chosen)
+            }
+        }
+        .sheet(isPresented: $showingSignIn) {
+            ProfileView()
+        }
+        .alert("Could not save", isPresented: .constant(failed != nil)) {
+            Button("OK") { failed = nil }
+        } message: {
+            Text(failed ?? "")
+        }
+        .task { await loadMyClubs() }
+        .onChange(of: identity.record?.fid) { _, _ in
+            Task { await loadMyClubs() }
+        }
+    }
+
+    private var myClubsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("My clubs")
+                    .font(.headline)
+                    .foregroundStyle(Color.fwText)
+                Spacer()
+                Button("Edit") {
+                    if identity.record != nil {
+                        showingPicker = true
+                    } else {
+                        showingSignIn = true
+                    }
+                }
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundStyle(Color.fwAccentSoft)
+            }
+            if identity.record != nil, !myClubs.isEmpty {
+                ClubChipRow(clubs: myClubs)
+                    .accessibilityLabel("My clubs: \(myClubs.map { $0.name }.joined(separator: ", "))")
+            } else if identity.record == nil {
+                Button("Sign in to pick clubs") {
+                    showingSignIn = true
+                }
+                .font(.subheadline)
+                .foregroundStyle(Color.fwAccentSoft)
+            }
+        }
+    }
+
+    private var clubListSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(ClubRegistry.all) { club in
+                ClubRow(club: club, directory: directory)
+            }
+        }
+        .navigationDestination(for: Club.self) { club in
+            FanListView(club: club, directory: directory)
+        }
+    }
+
+    private func loadMyClubs() async {
+        guard let fid = identity.record?.fid else {
+            myClubs = []
+            return
+        }
+        if let clubs = try? await FanAttestationService.myClubs(fid: fid) {
+            myClubs = clubs
+        }
+    }
+
+    /// Save the picked clubs. Only changed clubs are written; the
+    /// screen confirms only after a re-read from the node. A club
+    /// that failed to write stays in its old state.
+    private func saveClubs(_ chosen: [Club]) async {
+        let result = await FanAttestationService.setMyClubs(identity: identity, desired: chosen)
+        if let error = result.error {
+            failed = error.localizedDescription
+        }
+        if let fid = identity.record?.fid,
+           let clubs = try? await FanAttestationService.myClubs(fid: fid) {
+            myClubs = clubs
+        }
+        if !result.failed.isEmpty {
+            failed = "Could not save \(result.failed.map { $0.name }.joined(separator: ", "))"
+        }
+    }
+}
+
+/// One club row: crest, name, fan count when loaded. Tap opens the
+/// fan list. The count loads lazily when the row appears, and only
+/// for visible rows; nothing is shown until it loads.
+private struct ClubRow: View {
+    let club: Club
+    @ObservedObject var directory: FanDirectory
+    @State private var loading = false
+
+    var body: some View {
+        NavigationLink(value: club) {
+            HStack(spacing: 12) {
+                CachedImage(url: club.crestURL)
+                    .frame(width: 36, height: 36)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                Text(club.name)
+                    .font(.headline)
+                    .foregroundStyle(Color.fwText)
+                Spacer()
+                if let count = directory.fanCount(for: club) {
+                    Text("\(count)")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.fwMuted)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(Color.fwMuted)
+            }
+            .padding(12)
+            .background(Color.fwPanel, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .task {
+            guard !loading, directory.fanCount(for: club) == nil else { return }
+            loading = true
+            _ = try? await directory.loadFans(for: club)
+            loading = false
+        }
+    }
+}
+
+/// A row of crest chips. Tap a chip for the club name (the chip
+/// itself is the crest; the name is the accessibility label).
+private struct ClubChipRow: View {
+    let clubs: [Club]
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(clubs) { club in
+                CachedImage(url: club.crestURL)
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.fwLine, lineWidth: 1))
+                    .accessibilityLabel(club.name)
+            }
+        }
+    }
+}
+
+/// The club picker: a grid of the 20 clubs, crest plus name, tap to
+/// toggle. A check marks selected clubs. Save writes only the clubs
+/// that changed.
+private struct ClubPickerView: View {
+    let selected: [Club]
+    let onSave: ([Club]) async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Set<String>
+    @State private var saving = false
+
+    init(selected: [Club], onSave: @escaping ([Club]) async -> Void) {
+        self.selected = selected
+        self.onSave = onSave
+        _chosen = State(initialValue: Set(selected.map { $0.id }))
+    }
+
+    private let columns = [GridItem(.adaptive(minimum: 96), spacing: 12)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(ClubRegistry.all) { club in
+                        Button {
+                            if chosen.contains(club.id) {
+                                chosen.remove(club.id)
+                            } else {
+                                chosen.insert(club.id)
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack(alignment: .topTrailing) {
+                                    CachedImage(url: club.crestURL)
+                                        .frame(width: 56, height: 56)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    if chosen.contains(club.id) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(Color.fwLime)
+                                            .background(Color.fwBackground, in: Circle())
+                                            .offset(x: 6, y: -6)
+                                    }
+                                }
+                                Text(club.name)
+                                    .font(.caption)
+                                    .fontWeight(chosen.contains(club.id) ? .semibold : .regular)
+                                    .foregroundStyle(Color.fwText)
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(
+                                chosen.contains(club.id) ? Color.fwPanelSoft : Color.fwPanel,
+                                in: RoundedRectangle(cornerRadius: 16)
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(club.name)\(chosen.contains(club.id) ? ", selected" : "")")
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color.fwBackground)
+            .navigationTitle("My clubs")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        saving = true
+                        Task {
+                            let clubs = ClubRegistry.all.filter { chosen.contains($0.id) }
+                            await onSave(clubs)
+                            saving = false
+                            dismiss()
+                        }
+                    }
+                    .disabled(saving)
+                }
+            }
+        }
+    }
+}
+
+/// The fan list for one club: rows with pfp, display name or
+/// username, FID, and their other clubs as small crest chips when
+/// loaded. Tap a row to open that fan's profile. The viewer is not
+/// shown in the list for their own club.
+private struct FanListView: View {
+    let club: Club
+    @ObservedObject var directory: FanDirectory
+    @EnvironmentObject private var identity: IdentityStore
+    @EnvironmentObject private var router: Router
+    @State private var fanFIDs: [FID] = []
+    @State private var failed: String?
+
+    var body: some View {
+        Group {
+            if fanFIDs.isEmpty {
+                VStack(spacing: 8) {
+                    CachedImage(url: club.crestURL)
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    Text(club.name)
+                        .font(.headline)
+                        .foregroundStyle(Color.fwText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(fanFIDs, id: \.self) { fid in
+                            FanRow(fid: fid, directory: directory)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+                .refreshable {
+                    await refresh()
+                }
+            }
+        }
+        .background(Color.fwBackground)
+        .navigationTitle(club.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        do {
+            var fids = try await directory.refreshFans(for: club)
+            // The viewer is not shown in the list for their own club.
+            if let me = identity.record?.fid {
+                fids.removeAll { $0 == me }
+            }
+            // Blocked fans stay hidden.
+            fids.removeAll { ModerationStore.shared.isBlocked($0) }
+            fanFIDs = fids
+            for fid in fids {
+                await directory.loadUser(fid: fid)
+                await directory.loadClubs(fid: fid)
+            }
+        } catch {
+            failed = error.localizedDescription
+        }
+    }
+}
+
+/// One fan row: pfp, display name or username, FID, other clubs as
+/// small crest chips, and a Follow button that toggles to Following.
+/// Long-press reports or blocks, the same as the feed.
+private struct FanRow: View {
+    let fid: FID
+    @ObservedObject var directory: FanDirectory
+    @EnvironmentObject private var identity: IdentityStore
+    @EnvironmentObject private var router: Router
+    @State private var following: Bool?
+    @State private var busy = false
+
+    private var user: UserResponse.User? { directory.users[fid.value] }
+    private var clubs: [Club] { directory.clubsByFan[fid.value] ?? [] }
+
+    var body: some View {
+        Button {
+            router.openProfile(fid)
+        } label: {
+            HStack(spacing: 12) {
+                CachedImage(url: user?.pfpURL)
+                    .frame(width: 44, height: 44)
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(user?.displayName ?? user?.username ?? fid.fallbackUsername)
+                        .font(.headline)
+                        .foregroundStyle(Color.fwText)
+                        .lineLimit(1)
+                    Text("FID \(fid.value)")
+                        .font(.caption)
+                        .foregroundStyle(Color.fwMuted)
+                    if !clubs.isEmpty {
+                        HStack(spacing: 4) {
+                            ForEach(clubs) { club in
+                                CachedImage(url: club.crestURL)
+                                    .frame(width: 20, height: 20)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    .accessibilityLabel(club.name)
+                            }
+                        }
+                    }
+                }
+                Spacer()
+                if identity.record != nil {
+                    Button(following == true ? "Following" : "Follow") {
+                        Task { await toggleFollow() }
+                    }
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(following == true ? Color.fwMuted : Color.fwAccentSoft)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.fwPanelSoft, in: Capsule())
+                    .disabled(busy || following == nil)
+                }
+            }
+            .padding(12)
+            .background(Color.fwPanel, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Report") {
+                report()
+            }
+            Button("Block", role: .destructive) {
+                ModerationStore.shared.block(
+                    fid: fid,
+                    username: user?.username ?? fid.fallbackUsername,
+                    displayName: user?.displayName
+                )
+            }
+        }
+        .task {
+            if following == nil {
+                following = await FanAttestationService.isFollowing(identity: identity, fanFID: fid)
+            }
+        }
+    }
+
+    private func toggleFollow() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            if following == true {
+                _ = try await FanAttestationService.unfollow(identity: identity, fanFID: fid)
+                following = false
+            } else {
+                _ = try await FanAttestationService.follow(identity: identity, fanFID: fid)
+                following = true
+            }
+        } catch {
+            // Leave the button in its old state; the read on next
+            // appear corrects it.
+        }
+    }
+
+    private func report() {
+        var components = URLComponents()
+        components.scheme = "mailto"
+        components.path = Moderation.reportEmail
+        let body = "Reported fan on Final Whistle\n\nFan: @\(user?.username ?? fid.fallbackUsername) (FID \(fid.value))"
+        components.queryItems = [
+            URLQueryItem(name: "subject", value: "Report: @\(user?.username ?? fid.fallbackUsername)"),
+            URLQueryItem(name: "body", value: body),
+        ]
+        if let url = components.url {
+            UIApplication.shared.open(url)
+        }
+    }
+}

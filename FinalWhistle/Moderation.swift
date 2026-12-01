@@ -69,6 +69,15 @@ final class ModerationStore: ObservableObject {
         try? store.save(blocked)
     }
 
+    /// Block by FID and name (the Fans list has a User, not a Cast,
+    /// so there is no CastAuthor to pass). Same effect: hides the
+    /// user's casts on this device only.
+    func block(fid: FID, username: String, displayName: String?) {
+        guard !isBlocked(fid) else { return }
+        blocked.append(BlockedUser(fid: fid, username: username, displayName: displayName))
+        try? store.save(blocked)
+    }
+
     func unblock(_ fid: FID) {
         blocked.removeAll { $0.fid == fid }
         try? store.save(blocked)

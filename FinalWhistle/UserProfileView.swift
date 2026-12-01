@@ -11,6 +11,7 @@ struct UserProfileView: View {
     @EnvironmentObject private var feed: FeedStore
     @State private var user: UserResponse.User?
     @State private var casts: [Cast] = []
+    @State private var clubs: [Club] = []
     @State private var failed: String?
     @State private var replyingTo: Cast?
     @State private var quoting: Cast?
@@ -56,6 +57,21 @@ struct UserProfileView: View {
                                             .font(.caption)
                                             .foregroundStyle(Color.fwMuted)
                                     }
+                                }
+                            }
+                        }
+
+                        // Self-declared clubs, as crest chips. A fan
+                        // with no clubs shows nothing, not an empty
+                        // section. Tap a chip for the club name.
+                        if !clubs.isEmpty {
+                            HStack(spacing: 8) {
+                                ForEach(clubs) { club in
+                                    CachedImage(url: club.crestURL)
+                                        .frame(width: 32, height: 32)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.fwLine, lineWidth: 1))
+                                        .accessibilityLabel(club.name)
                                 }
                             }
                         }
@@ -133,8 +149,10 @@ struct UserProfileView: View {
         do {
             async let fetchedUser = FeedService.user(fid: fid)
             async let fetchedCasts = FeedService.userCasts(fid: fid)
+            async let fetchedClubs = FanAttestationService.myClubs(fid: fid)
             user = try await fetchedUser
             casts = try await fetchedCasts
+            clubs = (try? await fetchedClubs) ?? []
             failed = nil
         } catch {
             if user == nil { failed = error.localizedDescription }

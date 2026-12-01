@@ -139,6 +139,91 @@ struct FeedService {
         return out
     }
 
+    // MARK: - Links (Fans tab: club attestation + fan follows)
+
+    /// One Link message as the node returns it. Decoded from the
+    /// shape the Dec 1 test showed: data.linkBody.type,
+    /// data.linkBody.targetFid, hash, signer, data.fid,
+    /// data.timestamp. The linkBody targetFid key is camelCase in the
+    /// JSON; do not assume the v2 user shape.
+    struct LinkMessage: Decodable {
+        struct Data: Decodable {
+            struct LinkBody: Decodable {
+                let type: String?
+                let targetFid: UInt64?
+            }
+            let fid: UInt64?
+            let timestamp: UInt32?
+            let linkBody: LinkBody?
+        }
+        let data: Data?
+        let hash: String?
+        let signer: String?
+    }
+
+    /// A page of Link messages plus the token for the next page, if
+    /// any. Follow nextPageToken until empty; do not assume one page
+    /// holds all fans of a big club.
+    struct LinksPage: Decodable {
+        let messages: [LinkMessage]
+        let nextPageToken: String?
+    }
+
+    /// Links from one FID. When linkType is nil the node returns all
+    /// types; verify which form the node returns in full before
+    /// relying on it, and prefer passing a code when one is known.
+    /// pageSize caps at 200 per call.
+    static func linksByFid(
+        fid: FID, linkType: String? = nil, pageToken: String? = nil
+    ) async throws -> LinksPage {
+        var path = "/v1/linksByFid?fid=\(fid.value)&pageSize=200"
+        if let linkType { path += "&link_type=\(linkType)" }
+        if let pageToken { path += "&pageToken=\(pageToken)" }
+        return try await get(path)
+    }
+
+    /// Links pointing at one target FID. For fan discovery this is
+    /// the registry FID with link_type = the club code: every fan of
+    /// that club. Pass pageToken from the previous page until it is
+    /// nil, and deduplicate by FID.
+    static func linksByTargetFid(
+        targetFID: UInt64, linkType: String? = nil, pageToken: String? = nil
+    ) async throws -> LinksPage {
+        var path = "/v1/linksByTargetFid?target_fid=\(targetFID)&pageSize=200"
+        if let linkType { path += "&link_type=\(linkType)" }
+        if let pageToken { path += "&pageToken=\(pageToken)" }
+        return try await get(path)
+    }
+
+    /// One Link by its (fid, target_fid, type) triple. Throws
+    /// URLError.badServerResponse (404) when the Link does not exist,
+    /// which is how "not a fan of this club" reads.
+    static func linkById(fid: FID, targetFID: UInt64, linkType: String) async throws -> LinkMessage {
+        try await get("/v1/linkById?fid=\(fid.value)&target_fid=\(targetFID)&link_type=\(linkType)")
+    }
+
+    /// All FIDs that declared one club, following pagination until
+    /// the token is empty. Deduplicated: a fan holds at most one Link
+    /// per (fid, target, type), but the read path should not assume
+    /// the node never repeats one.
+    static func fanFIDs(for club: Club) async throws -> [FID] {
+        var out: [FID] = []
+        var seen = Set<UInt64>()
+        var token: String? = nil
+        repeat {
+            let page = try await linksByTargetFid(
+                targetFID: FansRegistry.targetFID, linkType: club.code, pageToken: token
+            )
+            for message in page.messages {
+                if let fidValue = message.data?.fid, seen.insert(fidValue).inserted {
+                    out.append(FID(value: fidValue))
+                }
+            }
+            token = page.nextPageToken
+        } while token != nil && !token!.isEmpty
+        return out
+    }
+
     static func user(fid: FID) async throws -> UserResponse.User {
         let response: UserResponse = try await get("/v2/farcaster/user?fid=\(fid.value)")
         return response.user

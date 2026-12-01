@@ -1,3 +1,4 @@
+import AVKit
 import LinkPresentation
 import SwiftUI
 
@@ -69,6 +70,25 @@ enum CastMedia {
         let thumb = finalURL.absoluteString.replacingOccurrences(
             of: "/manifest/video.m3u8", with: "/thumbnails/thumbnail.jpg")
         return URL(string: thumb)
+    }
+
+    /// The playable URL for a video embed. stream.farcaster.xyz
+    /// redirects to a signed Cloudflare Stream manifest; that final
+    /// URL is what AVPlayer plays (the token expires, so it is
+    /// resolved at tap time, not baked in). A plain mp4/mov URL plays
+    /// as-is. WebM is not playable by AVPlayer on iOS, so it returns
+    /// nil and the tile falls back to the browser.
+    static func streamPlayableURL(for url: URL) async -> URL? {
+        let ext = url.pathExtension.lowercased()
+        if ext == "webm" { return nil }
+        if url.host == "stream.farcaster.xyz" {
+            guard let (_, response) = try? await URLSession.shared.data(from: url),
+                  let finalURL = response.url,
+                  finalURL.host?.hasSuffix("cloudflarestream.com") == true,
+                  finalURL.path.hasSuffix("/manifest/video.m3u8") else { return nil }
+            return finalURL
+        }
+        return url
     }
 }
 
@@ -351,24 +371,32 @@ private struct EmbedImageTile: View {
     }
 }
 
-/// A video embed: no inline player yet, so a tile that opens the
-/// video in Safari. For Farcaster's own video host
-/// (stream.farcaster.xyz) the tile shows the video's poster frame:
-/// the host redirects to a signed Cloudflare Stream manifest, and
-/// the same signed URL with `/manifest/video.m3u8` swapped for
-/// `/thumbnails/thumbnail.jpg` is the poster (verified live: a real
-/// JPEG). Other hosts have no known poster, so they keep the play
-/// button on a dark panel.
+/// A video embed that plays in-app. Tapping the tile resolves the
+/// playable URL (stream.farcaster.xyz follows its redirect to the
+/// signed Cloudflare manifest) and presents an AVPlayer sheet; it
+/// never opens Safari. The tile is a fixed 16:9 frame with a black
+/// background and the poster clipped inside it: the poster is a
+/// portrait 360x640 JPEG, and without clipping it overflows the
+/// tile and paints a huge white area over the card, hiding the
+/// author name. Other hosts have no known poster, so they keep the
+/// play button on a dark panel. WebM cannot play in AVPlayer, so it
+/// falls back to the browser.
 private struct EmbedVideoTile: View {
     let url: URL
+    @Environment(\.openURL) private var openURL
     @State private var thumbnailURL: URL?
+    @State private var player: AVPlayer?
+    @State private var showPlayer = false
+    @State private var isResolving = false
 
     var body: some View {
-        Link(destination: url) {
+        Button {
+            Task { await play() }
+        } label: {
             ZStack {
+                Color.black
                 if let thumbnailURL {
                     CachedImage(url: thumbnailURL)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Color.fwPanelSoft
                 }
@@ -388,7 +416,15 @@ private struct EmbedVideoTile: View {
                     }
                     .padding()
                 }
+                if isResolving {
+                    ProgressView().tint(.white)
+                }
             }
+            // Fill the frame the parent gives (180pt strip tile, 200pt
+            // lone) and clip: a portrait poster is taller than the
+            // frame, and without this it draws over the card.
+            .aspectRatio(16.0 / 9.0, contentMode: .fill)
+            .clipped()
         }
         .buttonStyle(.plain)
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -397,6 +433,59 @@ private struct EmbedVideoTile: View {
         .task(id: url) {
             thumbnailURL = await CastMedia.streamThumbnailURL(for: url)
         }
+        .sheet(isPresented: $showPlayer) {
+            if let player {
+                EmbedVideoPlayer(player: player) {
+                    showPlayer = false
+                }
+            }
+        }
+    }
+
+    /// Resolve the playable URL and present the in-app player. If
+    /// it cannot play in-app (WebM, or the redirect fails), fall
+    /// back to the browser instead of showing a dead player.
+    private func play() async {
+        guard !isResolving else { return }
+        isResolving = true
+        defer { isResolving = false }
+        guard let playable = await CastMedia.streamPlayableURL(for: url) else {
+            openURL(url)
+            return
+        }
+        let p = AVPlayer(url: playable)
+        player = p
+        showPlayer = true
+        p.play()
+    }
+}
+
+/// The in-app video player sheet: AVPlayer's own VideoPlayer with
+/// transport controls, plus a Done button that stops playback and
+/// dismisses. The player is created at tap time (its URL is the
+/// resolved manifest), and torn down on dismiss so audio does not
+/// keep playing after the sheet closes.
+private struct EmbedVideoPlayer: View {
+    let player: AVPlayer
+    let onDone: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                VideoPlayer(player: player)
+                    .ignoresSafeArea()
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        player.pause()
+                        onDone()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
     }
 }
 

@@ -177,7 +177,14 @@ struct CastEmbedsView: View {
                 StickerView(url: url, maxSize: stickerSize)
             }
 
-            if images.count + videos.count > 1 {
+            // Images, videos and links ride one horizontal strip: swipe
+            // sideways through them instead of stacking them down the
+            // feed. A lone embed keeps its full-width layout (a single
+            // picture is a photo, not a tile); two or more share the
+            // strip as fixed-width tiles so the card stays compact.
+            // A quote is not a tile — it keeps its own card below.
+            let mediaCount = images.count + videos.count + links.count
+            if mediaCount > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(images, id: \.self) { url in
@@ -187,6 +194,10 @@ struct CastEmbedsView: View {
                             EmbedVideoTile(url: url)
                                 .frame(width: 240, height: 180)
                         }
+                        ForEach(links, id: \.self) { url in
+                            LinkPreviewView(url: url)
+                                .frame(width: 280)
+                        }
                     }
                 }
             } else if let url = images.first {
@@ -195,9 +206,7 @@ struct CastEmbedsView: View {
                 EmbedVideoTile(url: url)
                     .frame(maxWidth: .infinity)
                     .frame(height: 200)
-            }
-
-            ForEach(links, id: \.self) { url in
+            } else if let url = links.first {
                 LinkPreviewView(url: url)
             }
 

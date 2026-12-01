@@ -223,7 +223,7 @@ struct CastEmbedsView: View {
                             EmbedImageTile(url: url, onTap: { fullscreenImage = FullscreenImageItem(url: $0) })
                         }
                         ForEach(videos, id: \.self) { url in
-                            EmbedVideoTile(url: url)
+                            EmbedVideoTile(url: url, height: 180)
                                 .frame(width: 240, height: 180)
                         }
                         ForEach(regularLinks, id: \.self) { url in
@@ -235,7 +235,7 @@ struct CastEmbedsView: View {
             } else if let url = images.first {
                 EmbedImageView(url: url, onTap: { fullscreenImage = FullscreenImageItem(url: $0) })
             } else if let url = videos.first {
-                EmbedVideoTile(url: url)
+                EmbedVideoTile(url: url, height: 200)
                     .frame(maxWidth: .infinity)
                     .frame(height: 200)
             } else if let url = regularLinks.first {
@@ -381,8 +381,16 @@ private struct EmbedImageTile: View {
 /// author name. Other hosts have no known poster, so they keep the
 /// play button on a dark panel. WebM cannot play in AVPlayer, so it
 /// falls back to the browser.
+/// A video tile with a fixed height. The height is a parameter
+/// because the parent sets it (200pt lone, 180pt strip) and the tile
+/// must not let its content override it: the poster is a portrait
+/// 360x640 JPEG, and a maxHeight of .infinity inside the Button
+/// label lets the portrait drive the tile to full height, painting
+/// the light poster background over the card. A definite height
+/// frame plus clipped crops the poster to the tile instead.
 private struct EmbedVideoTile: View {
     let url: URL
+    let height: CGFloat
     @Environment(\.openURL) private var openURL
     @State private var thumbnailURL: URL?
     @State private var player: AVPlayer?
@@ -420,14 +428,12 @@ private struct EmbedVideoTile: View {
                     ProgressView().tint(.white)
                 }
             }
-            // Fill exactly the frame the parent gives (180pt strip
-            // tile, 200pt lone) and clip: the poster is a portrait
-            // 360x640 JPEG, and .aspectRatio(16/9, .fill) does NOT
-            // cap the height — it lets the portrait image drive the
-            // tile to full-screen height, painting over the author
-            // name and cast text. A definite maxHeight frame plus
-            // clipped crops the poster to the tile instead.
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A definite height, not maxHeight .infinity: the
+            // portrait poster must be cropped to the tile, never
+            // drive the tile taller. The parent passes the same
+            // height it frames the tile with.
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
             .clipped()
         }
         .buttonStyle(.plain)

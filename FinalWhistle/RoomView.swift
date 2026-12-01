@@ -484,6 +484,9 @@ struct RoomView: View {
             // The photo went out with this message, so it is done.
             uploadedImageURL = nil
             composerFocused = false
+            // The emoji picker closes on send: the room returns to
+            // reading mode, not a tray still covering the messages.
+            showStickerTray = false
             await reloadUntilVisible(hash: hash)
         } catch {
             sendError = error.localizedDescription

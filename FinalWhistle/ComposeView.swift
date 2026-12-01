@@ -563,7 +563,10 @@ struct ComposeView: View {
             }
             // Success: back to the feed at once. The feed refreshes via
             // onPosted, so the new cast is at the top when it lands.
-            // The photo went out with this post, so it is done.
+            // The photo went out with this post, so it is done. The
+            // emoji picker closes too: the next post starts in
+            // reading mode, not with the tray still open.
+            showStickerTray = false
             uploadedImageURL = nil
             imageError = nil
             onPosted?(hash)

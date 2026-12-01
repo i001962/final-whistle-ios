@@ -30,17 +30,35 @@ enum ImageUploadService {
     /// A photo already smaller than that is kept as-is, just
     /// re-encoded as JPEG. This is not a square crop like the pfp
     /// prep: a message photo keeps its own shape.
+    /// Keep the multipart body below the provider's 5 MB file limit.
+    /// A few detailed camera-roll photos can exceed that limit even
+    /// after the first 2048px JPEG pass, so reduce quality and then
+    /// dimensions until the bytes fit with room for multipart fields.
+    static let maxUploadBytes = 4_700_000
+
     static func preparedJPEG(from image: UIImage) -> Data? {
-        let maxEdge: CGFloat = 2048
         let size = image.size
         guard size.width > 0, size.height > 0 else { return nil }
-        let scale = min(1, maxEdge / max(size.width, size.height))
-        let scaled = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: scaled)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: scaled))
+
+        let qualities: [CGFloat] = [0.85, 0.76, 0.67, 0.58]
+        var maxEdge: CGFloat = 2048
+
+        for _ in 0..<4 {
+            let scale = min(1, maxEdge / max(size.width, size.height))
+            let scaled = CGSize(width: size.width * scale, height: size.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: scaled)
+            let resized = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: scaled))
+            }
+
+            for quality in qualities {
+                guard let jpeg = resized.jpegData(compressionQuality: quality) else { continue }
+                if jpeg.count <= maxUploadBytes { return jpeg }
+            }
+            maxEdge *= 0.8
         }
-        return resized.jpegData(compressionQuality: 0.85)
+
+        return nil
     }
 
     /// The image multipart body, kept pure so the tests can check
@@ -87,29 +105,50 @@ enum ImageUploadService {
                 sha256Hex: sha256Hex, signatureHex: signatureHex, boundary: boundary
             )
         )
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw UploadError.badResponse
+        guard let http = response as? HTTPURLResponse else {
+            throw UploadError.invalidResponse
         }
+        guard (200...299).contains(http.statusCode) else {
+            struct ServerErrorResponse: Decodable {
+                let message: String?
+                let error: String?
+            }
+            let serverError = try? JSONDecoder().decode(ServerErrorResponse.self, from: data)
+            let message = serverError?.message ?? serverError?.error
+            throw UploadError.server(statusCode: http.statusCode, message: message)
+        }
+
         struct ImageUploadResponse: Decodable {
             let url: String
         }
         guard let decoded = try? JSONDecoder().decode(ImageUploadResponse.self, from: data),
-              decoded.url.hasPrefix("https://") else {
-            throw UploadError.badResponse
+              let url = URL(string: decoded.url),
+              url.scheme?.lowercased() == "https",
+              url.host != nil else {
+            throw UploadError.missingLink(statusCode: http.statusCode)
         }
         return decoded.url
     }
 
     enum UploadError: Error, LocalizedError {
         case notConfigured
-        case badResponse
+        case invalidResponse
+        case server(statusCode: Int, message: String?)
+        case missingLink(statusCode: Int)
 
         var errorDescription: String? {
             switch self {
             case .notConfigured:
                 return "Photo upload is not configured yet (no API key in this build)."
-            case .badResponse:
-                return "The photo upload did not return a link."
+            case .invalidResponse:
+                return "The storage server returned an invalid response."
+            case let .server(statusCode, message):
+                if let message, !message.isEmpty {
+                    return "Photo upload failed (HTTP \(statusCode)): \(message)"
+                }
+                return "Photo upload failed (HTTP \(statusCode))."
+            case let .missingLink(statusCode):
+                return "The storage server returned HTTP \(statusCode) without a valid image link."
             }
         }
     }

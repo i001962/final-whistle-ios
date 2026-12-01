@@ -55,8 +55,12 @@ final class FanDirectory: ObservableObject {
     }
 }
 
-/// The Fans tab: my clubs, then the 20 Premier League clubs with
-/// their fan counts. Tap a club to open its fan list.
+/// The Fans tab: my clubs, then the clubs grouped by league with
+/// their fan counts. Tap a club row to pick it or unpick it: the
+/// checkmark shows it is one of my clubs. Tap the chevron to open
+/// that club's fan list. A fan with no clubs yet sees "Tap the
+/// clubs you support" and picks straight from the list; there is no
+/// need to find Edit first.
 struct FansView: View {
     @EnvironmentObject private var identity: IdentityStore
     @EnvironmentObject private var router: Router
@@ -117,6 +121,13 @@ struct FansView: View {
             if identity.record != nil, !myClubs.isEmpty {
                 ClubChipRow(clubs: myClubs)
                     .accessibilityLabel("My clubs: \(myClubs.map { $0.name }.joined(separator: ", "))")
+            } else if identity.record != nil {
+                // First time here with no clubs: say what to do.
+                // The list below is tappable, so the fan picks
+                // straight from it instead of hunting for Edit.
+                Text("Tap the clubs you support")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.fwMuted)
             } else if identity.record == nil {
                 Button("Sign in to pick clubs") {
                     showingSignIn = true
@@ -128,13 +139,56 @@ struct FansView: View {
     }
 
     private var clubListSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(ClubRegistry.all) { club in
-                ClubRow(club: club, directory: directory)
-            }
+        VStack(alignment: .leading, spacing: 16) {
+            clubGroup(title: "Premier League", clubs: ClubRegistry.premierLeague)
+            clubGroup(title: "Champions League", clubs: ClubRegistry.championsLeague)
         }
         .navigationDestination(for: Club.self) { club in
             FanListView(club: club, directory: directory)
+        }
+    }
+
+    private func clubGroup(title: String, clubs: [Club]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.fwText)
+            ForEach(clubs) { club in
+                ClubRow(
+                    club: club,
+                    isSelected: myClubs.contains(club),
+                    onToggle: { await toggleClub(club) },
+                    directory: directory
+                )
+            }
+        }
+    }
+
+    /// Toggle one club in My clubs, straight from the row. No Edit
+    /// sheet needed: tap picks, tap again unpicks. Signed-out fans
+    /// are sent to sign in instead of writing. Only the changed
+    /// club is written; the screen confirms after a re-read.
+    private func toggleClub(_ club: Club) async {
+        guard identity.record != nil else {
+            showingSignIn = true
+            return
+        }
+        var desired = myClubs
+        if let idx = desired.firstIndex(of: club) {
+            desired.remove(at: idx)
+        } else {
+            desired.append(club)
+        }
+        let result = await FanAttestationService.setMyClubs(identity: identity, desired: desired)
+        if let error = result.error {
+            failed = error.localizedDescription
+        }
+        if let fid = identity.record?.fid,
+           let clubs = try? await FanAttestationService.myClubs(fid: fid) {
+            myClubs = clubs
+        }
+        if !result.failed.isEmpty {
+            failed = "Could not save \(result.failed.map { $0.name }.joined(separator: ", "))"
         }
     }
 
@@ -166,38 +220,62 @@ struct FansView: View {
     }
 }
 
-/// One club row: crest, name, fan count when loaded. Tap opens the
-/// fan list. The count loads lazily when the row appears, and only
-/// for visible rows; nothing is shown until it loads.
+/// One club row: crest, name, fan count when loaded, and a
+/// checkmark when it is one of my clubs. Tap the row to pick or
+/// unpick the club; tap the chevron to open its fan list. The count
+/// loads lazily when the row appears, and only for visible rows;
+/// nothing is shown until it loads.
 private struct ClubRow: View {
     let club: Club
+    let isSelected: Bool
+    let onToggle: () async -> Void
     @ObservedObject var directory: FanDirectory
     @State private var loading = false
+    @State private var toggling = false
 
     var body: some View {
-        NavigationLink(value: club) {
-            HStack(spacing: 12) {
-                CachedImage(url: club.crestURL)
-                    .frame(width: 36, height: 36)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                Text(club.name)
-                    .font(.headline)
-                    .foregroundStyle(Color.fwText)
-                Spacer()
-                if let count = directory.fanCount(for: club) {
-                    Text("\(count)")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.fwMuted)
+        HStack(spacing: 0) {
+            // Tap to pick or unpick. The checkmark shows the state.
+            Button {
+                guard !toggling else { return }
+                toggling = true
+                Task {
+                    await onToggle()
+                    toggling = false
                 }
+            } label: {
+                HStack(spacing: 12) {
+                    CachedImage(url: club.crestURL)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    Text(club.name)
+                        .font(.headline)
+                        .foregroundStyle(Color.fwText)
+                    Spacer()
+                    if let count = directory.fanCount(for: club) {
+                        Text("\(count)")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.fwMuted)
+                    }
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? Color.fwLime : Color.fwMuted)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(toggling)
+            // The chevron opens the fan list for this club.
+            NavigationLink(value: club) {
                 Image(systemName: "chevron.right")
                     .font(.caption)
                     .foregroundStyle(Color.fwMuted)
+                    .padding(.leading, 8)
             }
-            .padding(12)
-            .background(Color.fwPanel, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+        .padding(12)
+        .background(Color.fwPanel, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
         .task {
             guard !loading, directory.fanCount(for: club) == nil else { return }
             loading = true
@@ -207,19 +285,22 @@ private struct ClubRow: View {
     }
 }
 
-/// A row of crest chips. Tap a chip for the club name (the chip
-/// itself is the crest; the name is the accessibility label).
+/// A row of crest chips. Tap a chip to open that club's fan list.
+/// The chip itself is the crest; the name is the accessibility label.
 private struct ClubChipRow: View {
     let clubs: [Club]
 
     var body: some View {
         HStack(spacing: 8) {
             ForEach(clubs) { club in
-                CachedImage(url: club.crestURL)
-                    .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.fwLine, lineWidth: 1))
-                    .accessibilityLabel(club.name)
+                NavigationLink(value: club) {
+                    CachedImage(url: club.crestURL)
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.fwLine, lineWidth: 1))
+                        .accessibilityLabel(club.name)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -246,45 +327,9 @@ private struct ClubPickerView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(ClubRegistry.all) { club in
-                        Button {
-                            if chosen.contains(club.id) {
-                                chosen.remove(club.id)
-                            } else {
-                                chosen.insert(club.id)
-                            }
-                        } label: {
-                            VStack(spacing: 6) {
-                                ZStack(alignment: .topTrailing) {
-                                    CachedImage(url: club.crestURL)
-                                        .frame(width: 56, height: 56)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    if chosen.contains(club.id) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(Color.fwLime)
-                                            .background(Color.fwBackground, in: Circle())
-                                            .offset(x: 6, y: -6)
-                                    }
-                                }
-                                Text(club.name)
-                                    .font(.caption)
-                                    .fontWeight(chosen.contains(club.id) ? .semibold : .regular)
-                                    .foregroundStyle(Color.fwText)
-                                    .multilineTextAlignment(.center)
-                                    .lineLimit(2)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                chosen.contains(club.id) ? Color.fwPanelSoft : Color.fwPanel,
-                                in: RoundedRectangle(cornerRadius: 16)
-                            )
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(club.name)\(chosen.contains(club.id) ? ", selected" : "")")
-                    }
+                VStack(alignment: .leading, spacing: 20) {
+                    pickerGroup(title: "Premier League", clubs: ClubRegistry.premierLeague)
+                    pickerGroup(title: "Champions League", clubs: ClubRegistry.championsLeague)
                 }
                 .padding(16)
             }
@@ -306,6 +351,54 @@ private struct ClubPickerView: View {
                         }
                     }
                     .disabled(saving)
+                }
+            }
+        }
+    }
+
+    private func pickerGroup(title: String, clubs: [Club]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.fwText)
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(clubs) { club in
+                    Button {
+                        if chosen.contains(club.id) {
+                            chosen.remove(club.id)
+                        } else {
+                            chosen.insert(club.id)
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            ZStack(alignment: .topTrailing) {
+                                CachedImage(url: club.crestURL)
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                if chosen.contains(club.id) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.fwLime)
+                                        .background(Color.fwBackground, in: Circle())
+                                        .offset(x: 6, y: -6)
+                                }
+                            }
+                            Text(club.name)
+                                .font(.caption)
+                                .fontWeight(chosen.contains(club.id) ? .semibold : .regular)
+                                .foregroundStyle(Color.fwText)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            chosen.contains(club.id) ? Color.fwPanelSoft : Color.fwPanel,
+                            in: RoundedRectangle(cornerRadius: 16)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(club.name)\(chosen.contains(club.id) ? ", selected" : "")")
                 }
             }
         }

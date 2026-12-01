@@ -36,11 +36,33 @@ enum ImageUploadService {
         guard size.width > 0, size.height > 0 else { return nil }
         let scale = min(1, maxEdge / max(size.width, size.height))
         let scaled = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: scaled)
+        // The renderer defaults to the screen scale (3x on a Pro
+        // iPhone), which would turn a 2048pt resize into a 6144px
+        // image — and a detailed 6144px JPEG at 0.85 can top the
+        // server's 5 MB limit (HTTP 413). Force scale 1 so the
+        // output is exactly `scaled` pixels.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: scaled, format: format)
         let resized = renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: scaled))
         }
-        return resized.jpegData(compressionQuality: 0.85)
+        // A very detailed 2048px photo can still pass 5 MB at 0.85.
+        // Step the quality down, then the size, until the bytes fit
+        // comfortably under the limit (4 MB leaves headroom).
+        let limit = 4 * 1024 * 1024
+        if let jpeg = resized.jpegData(compressionQuality: 0.85), jpeg.count <= limit {
+            return jpeg
+        }
+        if let jpeg = resized.jpegData(compressionQuality: 0.6), jpeg.count <= limit {
+            return jpeg
+        }
+        let half = CGSize(width: scaled.width / 2, height: scaled.height / 2)
+        let halfRenderer = UIGraphicsImageRenderer(size: half, format: format)
+        let halfImage = halfRenderer.image { _ in
+            resized.draw(in: CGRect(origin: .zero, size: half))
+        }
+        return halfImage.jpegData(compressionQuality: 0.6)
     }
 
     /// The image multipart body, kept pure so the tests can check

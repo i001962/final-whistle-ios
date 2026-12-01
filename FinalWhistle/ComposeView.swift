@@ -56,6 +56,10 @@ struct ComposeView: View {
     /// The emoji tray above the editor. Same tray as the room: tap
     /// an emoji to add it to the post being written.
     @State private var showStickerTray = false
+    /// The snap picker. Tap a snap to attach its URL as the link
+    /// embed; the feed renders it as an interactive snap card, not
+    /// a link preview. Only the FIP's example snaps are offered.
+    @State private var showSnapPicker = false
 
     /// A photo attached to this post. Picking a photo uploads it to
     /// Castrater and stores the returned public URL; the URL travels
@@ -193,6 +197,22 @@ struct ComposeView: View {
             return "That link needs to be a full https:// address."
         }
         return nil
+    }
+
+    /// The title of the example snap attached via the picker, when
+    /// the link field holds one of the bundled example snap URLs.
+    /// Nil for any other link.
+    private var attachedSnapTitle: String? {
+        guard !trimmedLink.isEmpty else { return nil }
+        return SnapExamples.all.first { $0.definition.url.absoluteString == trimmedLink }?.definition.title
+    }
+
+    /// Attach an example snap: its URL goes into the link field, so
+    /// it travels as the link embed and the feed renders it as an
+    /// interactive snap card.
+    private func attachSnap(_ snap: SnapDefinition) {
+        linkField = snap.url.absoluteString
+        showSnapPicker = false
     }
 
     /// Remove a URL from the text, but only where it is a bare
@@ -430,6 +450,15 @@ struct ComposeView: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
+                // A snap attached via the picker: the link field
+                // holds its URL, and the feed renders it as an
+                // interactive snap card. Naming it here so the raw
+                // URL does not have to speak for itself.
+                if let snapTitle = attachedSnapTitle {
+                    Text("Snap attached: \(snapTitle)")
+                        .font(.footnote)
+                        .foregroundStyle(Color.fwAccentSoft)
+                }
 
                 if showStickerTray {
                     // The tray sits above the footer (the smiley
@@ -491,6 +520,18 @@ struct ComposeView: View {
                     }
                     .accessibilityLabel("Add a photo")
                     .disabled(isUploadingImage || uploadedImageURL != nil || embedsRemaining <= 0)
+                    Button {
+                        showSnapPicker = true
+                    } label: {
+                        Image(systemName: "bolt.fill")
+                            .font(.title2)
+                            .foregroundStyle(Color.fwAccentSoft)
+                    }
+                    .accessibilityLabel("Add a snap")
+                    // A snap is a link embed: it needs a free slot
+                    // and an empty link field (the field holds one
+                    // link, and the snap URL takes it).
+                    .disabled(embedsRemaining <= 0 || !trimmedLink.isEmpty)
                     Text("\(text.count)/\(maxLength)")
                         .font(.footnote)
                         .foregroundStyle(text.count > maxLength ? .red : .secondary)
@@ -509,6 +550,14 @@ struct ComposeView: View {
             .padding()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("Add a snap", isPresented: $showSnapPicker, titleVisibility: .visible) {
+                ForEach(SnapExamples.all, id: \.definition.id) { example in
+                    Button(example.definition.title) { attachSnap(example.definition) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Example snaps from the Snap Compute FIP. The snap runs on your device; votes are stored locally for now.")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

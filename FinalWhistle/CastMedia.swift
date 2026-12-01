@@ -155,6 +155,12 @@ struct CastEmbedsView: View {
     /// 48pt so a sticker reads as a thumbnail in a chat line.
     var stickerSize: CGFloat = 96
     @State private var fullscreenImage: FullscreenImageItem?
+    /// Links confirmed to be snaps (they serve a SnapResponse), with
+    /// their fetched definition. They render as full-width interactive
+    /// snap cards below the strip, not as link tiles. Populated async;
+    /// until a link is checked it stays in the strip as a normal link
+    /// preview.
+    @State private var snapDefs: [URL: SnapDefinition] = [:]
 
     /// Sticker embeds render bare (see StickerView); the rest of the
     /// pictures keep the framed photo layout.
@@ -170,6 +176,10 @@ struct CastEmbedsView: View {
     private var videos: [URL] { cast.videoEmbedURLs }
     private var links: [URL] { cast.linkEmbedURLs }
     private var quotes: [CastEmbed.CastIDRef] { cast.quotedCasts }
+    /// Links that are not snaps ride the strip / lone-link layout.
+    private var regularLinks: [URL] { links.filter { snapDefs[$0] == nil } }
+    /// Links confirmed to be snaps render as full-width snap cards.
+    private var snapLinks: [URL] { links.filter { snapDefs[$0] != nil } }
 
     var body: some View {
         Group {
@@ -183,7 +193,9 @@ struct CastEmbedsView: View {
             // picture is a photo, not a tile); two or more share the
             // strip as fixed-width tiles so the card stays compact.
             // A quote is not a tile — it keeps its own card below.
-            let mediaCount = images.count + videos.count + links.count
+            // A snap is not a tile either — it keeps its own
+            // interactive card below the strip.
+            let mediaCount = images.count + videos.count + regularLinks.count
             if mediaCount > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -194,7 +206,7 @@ struct CastEmbedsView: View {
                             EmbedVideoTile(url: url)
                                 .frame(width: 240, height: 180)
                         }
-                        ForEach(links, id: \.self) { url in
+                        ForEach(regularLinks, id: \.self) { url in
                             LinkPreviewView(url: url)
                                 .frame(width: 280, height: 180)
                         }
@@ -206,12 +218,29 @@ struct CastEmbedsView: View {
                 EmbedVideoTile(url: url)
                     .frame(maxWidth: .infinity)
                     .frame(height: 200)
-            } else if let url = links.first {
+            } else if let url = regularLinks.first {
                 LinkPreviewView(url: url)
+            }
+
+            // Snap embeds: interactive cards, main feed only. The
+            // snap check is async; a link moves here once confirmed.
+            ForEach(snapLinks, id: \.self) { url in
+                if let def = snapDefs[url] {
+                    SnapCardView(definition: def)
+                }
             }
 
             ForEach(quotes, id: \.self) { ref in
                 QuotedCastView(ref: ref, onOpen: onOpenQuote)
+            }
+        }
+        .task(id: links) {
+            // Confirm which links are snaps. Cached per URL, so a
+            // re-render does not re-fetch.
+            for url in links where snapDefs[url] == nil {
+                if let def = await SnapFetcher.fetch(url: url) {
+                    snapDefs[url] = def
+                }
             }
         }
         .fullScreenCover(item: $fullscreenImage) { item in

@@ -219,7 +219,7 @@ struct FeedService {
         var token: String? = nil
         repeat {
             let page = try await linksByTargetFid(
-                targetFID: FansRegistry.targetFID, linkType: club.code, pageToken: token
+                targetFID: FansRegistry.targetFID, linkType: club.linkType, pageToken: token
             )
             for message in page.messages {
                 if let fid = message.data?.fid, seen.insert(fid.value).inserted {

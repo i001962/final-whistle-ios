@@ -60,7 +60,7 @@ enum FanAttestationService {
                 guard let body = message.data?.linkBody,
                       body.targetFid?.value == FansRegistry.targetFID,
                       let type = body.type else { continue }
-                if let club = ClubRegistry.club(forCode: type), !clubs.contains(club) {
+                if let club = ClubRegistry.club(forLinkType: type), !clubs.contains(club) {
                     clubs.append(club)
                 } else if favorite == nil, let club = club(forFavoriteLinkType: type) {
                     favorite = club
@@ -97,23 +97,24 @@ enum FanAttestationService {
         } catch {
             return ([], error)
         }
-        let currentCodes = Set(current.map { $0.code })
-        let desiredCodes = Set(desired.map { $0.code })
+        let currentTypes = Set(current.map { $0.linkType })
+        let desiredTypes = Set(desired.map { $0.linkType })
         var failed: [Club] = []
         var firstError: Error?
         // Adds first, then removes: a fan who swaps clubs never
-        // briefly holds neither.
-        for club in desired where !currentCodes.contains(club.code) {
+        // briefly holds neither. The Link type is per league, so
+        // following Liverpool in both leagues writes two Links.
+        for club in desired where !currentTypes.contains(club.linkType) {
             do {
-                _ = try await identity.link(type: club.code, targetFID: FansRegistry.targetFID)
+                _ = try await identity.link(type: club.linkType, targetFID: FansRegistry.targetFID)
             } catch {
                 failed.append(club)
                 if firstError == nil { firstError = error }
             }
         }
-        for club in current where !desiredCodes.contains(club.code) {
+        for club in current where !desiredTypes.contains(club.linkType) {
             do {
-                _ = try await identity.link(type: club.code, targetFID: FansRegistry.targetFID, remove: true)
+                _ = try await identity.link(type: club.linkType, targetFID: FansRegistry.targetFID, remove: true)
             } catch {
                 failed.append(club)
                 if firstError == nil { firstError = error }
@@ -121,7 +122,7 @@ enum FanAttestationService {
         }
         // Unfollowing the favorite clears it: a favorite is always
         // followed, so it cannot survive outside the followed set.
-        if let favorite, !desiredCodes.contains(favorite.code) {
+        if let favorite, !desiredTypes.contains(favorite.linkType) {
             do {
                 _ = try await identity.link(type: favoriteLinkType(for: favorite), targetFID: FansRegistry.targetFID, remove: true)
             } catch {
@@ -173,9 +174,9 @@ enum FanAttestationService {
             return error
         }
         // A favorite is always followed.
-        if !followed.contains(favorite) {
+        if !followed.contains(where: { $0.linkType == favorite.linkType }) {
             do {
-                _ = try await identity.link(type: favorite.code, targetFID: FansRegistry.targetFID)
+                _ = try await identity.link(type: favorite.linkType, targetFID: FansRegistry.targetFID)
             } catch {
                 return error
             }

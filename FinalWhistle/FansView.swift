@@ -200,12 +200,14 @@ struct FansView: View {
     /// sheet needed: tap picks, tap again unpicks. Signed-out fans
     /// are sent to sign in instead of writing. Only the changed
     /// club is written; the screen confirms after a re-read.
-    /// Toggle a club straight from its row. Only changed clubs are
-    /// written; the screen confirms only after a re-read from the
-    /// node. The first club a fan picks becomes their favorite
-    /// automatically, so a new fan always has a star without
-    /// hunting for it. Signed-out fans are sent to sign in instead
-    /// of writing.
+    /// Toggle a club straight from its row. The checkmark updates
+    /// immediately, so one tap is enough: the write to the node
+    /// happens in the background and the screen re-reads to confirm.
+    /// If the write fails, the re-read restores the old state and
+    /// the failure is shown. The first club a fan picks becomes
+    /// their favorite automatically, so a new fan always has a star
+    /// without hunting for it. Signed-out fans are sent to sign in
+    /// instead of writing.
     private func toggleClub(_ club: Club) async {
         guard identity.record != nil else {
             showingSignIn = true
@@ -218,6 +220,12 @@ struct FansView: View {
             desired.remove(at: idx)
         } else {
             desired.append(club)
+        }
+        // Optimistic: the checkmark moves now, not after the node
+        // round-trip. The re-read below confirms or reverts it.
+        myClubs = desired
+        if adding && wasEmpty && favoriteClub == nil {
+            favoriteClub = club
         }
         let result = await FanAttestationService.setMyClubs(identity: identity, desired: desired)
         if let error = result.error {

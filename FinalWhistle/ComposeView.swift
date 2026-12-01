@@ -220,11 +220,8 @@ struct ComposeView: View {
         imageError = nil
         defer { isUploadingImage = false }
         do {
-            // Load as UIImage, not Data: for a Live Photo, Data can
-            // come back as the video half (which UIImage cannot
-            // decode), while UIImage gives the still image. HEIC
-            // stills decode to UIImage as well.
-            guard let image = try await item.loadTransferable(type: UIImage.self),
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data),
                   let jpeg = ImageUploadService.preparedJPEG(from: image) else {
                 imageError = "That photo could not be read."
                 return

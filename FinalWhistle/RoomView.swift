@@ -295,7 +295,13 @@ struct RoomView: View {
 
             if showStickerTray {
                 StickerTrayView { url in addStickerToDraft(url: url) }
-                    .layoutPriority(1)
+                // No layoutPriority here: the tray is scrollable, so
+                // it is the part that shrinks when the keyboard is up
+                // and the photo is attached. The composer capsule
+                // below has the priority, so the text you are writing
+                // is never the part that gets squeezed — that was the
+                // bug: the tray held its 200pt floor and the capsule
+                // compressed until the draft was cut off.
             }
 
             // An uploaded photo, shown as a thumbnail above the
@@ -383,6 +389,10 @@ struct RoomView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: GlassMetrics.composerU / 2, style: .continuous))
+            // The capsule never compresses: it holds the text being
+            // written, so it gets the priority and the scrollable
+            // tray above it gives way instead.
+            .layoutPriority(1)
 
             if let sendError {
                 Text(sendError)

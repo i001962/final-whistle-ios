@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// Compose a new cast, a reply, or a quoted repost. Farcaster casts are
@@ -55,6 +56,18 @@ struct ComposeView: View {
     /// The emoji tray above the editor. Same tray as the room: tap
     /// an emoji to add it to the post being written.
     @State private var showStickerTray = false
+
+    /// A photo attached to this post. Picking a photo uploads it to
+    /// Castrater and stores the returned public URL; the URL travels
+    /// as an image embed at post time, counting against the 2-embed
+    /// budget like a link. The photo is uploaded as soon as it is
+    /// picked, so posting never waits on the upload. To remove it,
+    /// the user taps the X on the thumbnail; the upload itself is
+    /// content-addressed, so a removed photo simply is not sent.
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var uploadedImageURL: String?
+    @State private var isUploadingImage = false
+    @State private var imageError: String?
 
     /// The @mention being typed, if any, and the users that match
     /// it. When the text ends with @ + word characters, the composer
@@ -194,6 +207,29 @@ struct ComposeView: View {
         }
         result += text[cursor..<text.endIndex]
         return result
+    }
+
+    /// Upload a picked photo and store its public URL for this post.
+    /// The photo is resized to a 2048px JPEG first, then signed and
+    /// uploaded as this FID's message image. A failed upload leaves
+    /// no URL behind, so the post goes out without a photo; the user
+    /// can pick again. The picker item is cleared once its data has
+    /// been read, so picking the same photo twice works.
+    private func uploadPickedPhoto(_ item: PhotosPickerItem) async {
+        isUploadingImage = true
+        imageError = nil
+        defer { isUploadingImage = false }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data),
+                  let jpeg = ImageUploadService.preparedJPEG(from: image) else {
+                imageError = "That photo could not be read."
+                return
+            }
+            uploadedImageURL = try await identity.uploadImage(jpeg: jpeg)
+        } catch {
+            imageError = error.localizedDescription
+        }
     }
 
     /// Every https URL in the text, in order, deduped. A pasted link
@@ -381,6 +417,33 @@ struct ComposeView: View {
                         .layoutPriority(1)
                 }
 
+                // An uploaded photo, shown as a thumbnail above the
+                // footer until it posts. The X removes it from this
+                // post; the upload itself already happened, and the
+                // URL is simply not sent.
+                if let uploadedImageURL {
+                    HStack {
+                        CachedImage(url: uploadedImageURL)
+                            .frame(width: 72, height: 72)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        Spacer()
+                        Button {
+                            self.uploadedImageURL = nil
+                            imageError = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(Color.fwMuted)
+                        }
+                        .accessibilityLabel("Remove photo")
+                    }
+                }
+                if let imageError {
+                    Text(imageError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+
                 HStack {
                     Button {
                         showStickerTray.toggle()
@@ -390,11 +453,18 @@ struct ComposeView: View {
                             .foregroundStyle(showStickerTray ? Color.fwAccent : Color.fwAccentSoft)
                     }
                     .accessibilityLabel("Add an emoji")
+                    PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                        Image(systemName: "photo")
+                            .font(.title2)
+                            .foregroundStyle(Color.fwAccentSoft)
+                    }
+                    .accessibilityLabel("Add a photo")
+                    .disabled(isUploadingImage || uploadedImageURL != nil)
                     Text("\(text.count)/\(maxLength)")
                         .font(.footnote)
                         .foregroundStyle(text.count > maxLength ? .red : .secondary)
                     Spacer()
-                    if isPosting { ProgressView() }
+                    if isPosting || isUploadingImage { ProgressView() }
                 }
 
                 if let error {
@@ -414,8 +484,8 @@ struct ComposeView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Post") { Task { await post() } }
-                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  || text.count > maxLength || isPosting || linkError != nil)
+                        .disabled((text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && uploadedImageURL == nil)
+                                  || text.count > maxLength || isPosting || isUploadingImage || linkError != nil)
                 }
                 // No keyboard Done button: it only hid the keyboard, so
                 // the sheet stayed open and Cancel was the only real exit
@@ -429,6 +499,11 @@ struct ComposeView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     editorFocused = true
                 }
+            }
+            .onChange(of: pickedPhoto) { _, item in
+                guard let item else { return }
+                pickedPhoto = nil
+                Task { await uploadPickedPhoto(item) }
             }
         }
     }
@@ -455,6 +530,13 @@ struct ComposeView: View {
             // Sticker URLs are not in the text (only their shortcode
             // is), so they are never stripped.
             var candidates: [String] = []
+            // An uploaded photo goes first: the user picked it
+            // explicitly, so it takes priority over a pasted link.
+            // It is not in the text, so stripping it later is a
+            // no-op; it just rides as an embed.
+            if let uploadedImageURL {
+                candidates.append(uploadedImageURL)
+            }
             if !trimmedLink.isEmpty {
                 candidates.append(trimmedLink)
             }
@@ -481,6 +563,9 @@ struct ComposeView: View {
             }
             // Success: back to the feed at once. The feed refreshes via
             // onPosted, so the new cast is at the top when it lands.
+            // The photo went out with this post, so it is done.
+            uploadedImageURL = nil
+            imageError = nil
             onPosted?(hash)
             dismiss()
         } catch {
@@ -488,3 +573,4 @@ struct ComposeView: View {
         }
     }
 }
+

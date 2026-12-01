@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 // MARK: - Live match rooms
@@ -102,6 +103,17 @@ struct RoomView: View {
     /// shortcodes in the text when sending, so there is no second
     /// list to keep in sync.
     @State private var showStickerTray = false
+    /// A photo attached to this message. Picking a photo uploads it
+    /// to Castrater and stores the returned public URL; the URL
+    /// travels as an image embed at send time, counting against the
+    /// 2-embed budget like a sticker. The photo is uploaded as soon
+    /// as it is picked, so sending never waits on the upload. To
+    /// remove it, the user taps the X on the thumbnail; the upload
+    /// itself is content-addressed, so a removed photo simply is
+    /// not sent.
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var uploadedImageURL: String?
+    @State private var isUploadingImage = false
     @State private var likedHashes: Set<String> = []
     @State private var composerFocused = false
     /// The composer's measured content height, reported by the
@@ -174,6 +186,11 @@ struct RoomView: View {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
                 await load()
             }
+        }
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            pickedPhoto = nil
+            Task { await uploadPickedPhoto(item) }
         }
         .sheet(isPresented: $showingProfile) {
             ProfileView()
@@ -281,6 +298,29 @@ struct RoomView: View {
                     .layoutPriority(1)
             }
 
+            // An uploaded photo, shown as a thumbnail above the
+            // composer until it sends. The X removes it from this
+            // message; the upload itself already happened, and the
+            // URL is simply not sent.
+            if let uploadedImageURL {
+                HStack {
+                    CachedImage(url: uploadedImageURL)
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    Spacer()
+                    Button {
+                        self.uploadedImageURL = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(Color.fwMuted)
+                    }
+                    .accessibilityLabel("Remove photo")
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
             // The composer is a Liquid Glass capsule (Glazier pattern
             // 4, Chat): height U at rest, corners U / 2, growing into
             // a card while typing. The glass is the background — the
@@ -296,6 +336,14 @@ struct RoomView: View {
                         .foregroundStyle(showStickerTray ? Color.fwAccent : Color.fwMuted)
                 }
                 .accessibilityLabel("Stickers")
+
+                PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                    Image(systemName: "photo")
+                        .font(.title2)
+                        .foregroundStyle(Color.fwMuted)
+                }
+                .accessibilityLabel("Add a photo")
+                .disabled(isUploadingImage || uploadedImageURL != nil)
 
                 // The editor shows the emoji itself, not the
                 // delimiter: a tapped emoji sits in the sentence as
@@ -323,9 +371,9 @@ struct RoomView: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.title2)
-                        .foregroundStyle(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending ? Color.fwMuted : Color.fwAccent)
+                        .foregroundStyle((draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && uploadedImageURL == nil) || sending || isUploadingImage ? Color.fwMuted : Color.fwAccent)
                 }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
+                .disabled((draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && uploadedImageURL == nil) || sending || isUploadingImage)
                 .accessibilityLabel("Send message")
             }
             .padding(.horizontal, 16)
@@ -364,10 +412,34 @@ struct RoomView: View {
         }
     }
 
+    /// Upload a picked photo and store its public URL for this
+    /// message. The photo is resized to a 2048px JPEG first, then
+    /// signed and uploaded as this FID's message image. A failed
+    /// upload leaves no URL behind, so the message goes out without
+    /// a photo; the user can pick again. The picker item is cleared
+    /// once its data has been read, so picking the same photo twice
+    /// works.
+    private func uploadPickedPhoto(_ item: PhotosPickerItem) async {
+        isUploadingImage = true
+        sendError = nil
+        defer { isUploadingImage = false }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data),
+                  let jpeg = ImageUploadService.preparedJPEG(from: image) else {
+                sendError = "That photo could not be read."
+                return
+            }
+            uploadedImageURL = try await identity.uploadImage(jpeg: jpeg)
+        } catch {
+            sendError = error.localizedDescription
+        }
+    }
+
     private func send() async {
         guard identity.isSignedIn else { showingProfile = true; return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        guard !text.isEmpty || uploadedImageURL != nil, !sending else { return }
         // Every message in the room is a reply: a plain message
         // answers the room's root cast, a long-press reply answers
         // that message. If the root has not loaded yet there is
@@ -399,10 +471,18 @@ struct RoomView: View {
         // Embed field 1. (The earlier emoji:// experiment put a short
         // identifier in the embed instead; new sends use the URL, and
         // the emoji:// read path in CastMedia stays for those casts.)
-        let embeds = Array(StickerStore.shared.stickerURLs(forShortcodesIn: text).prefix(2))
+        // An uploaded photo rides as an image embed too, after the
+        // stickers, if the 2-embed budget has room. It is not in the
+        // text, so it is never stripped; it just travels as the URL.
+        var embeds = Array(StickerStore.shared.stickerURLs(forShortcodesIn: text).prefix(2))
+        if let uploadedImageURL, embeds.count < 2 {
+            embeds.append(uploadedImageURL)
+        }
         do {
             let hash = try await identity.reply(to: target, text: text, linkURLs: embeds)
             draft = ""
+            // The photo went out with this message, so it is done.
+            uploadedImageURL = nil
             composerFocused = false
             await reloadUntilVisible(hash: hash)
         } catch {
@@ -558,3 +638,4 @@ private struct RoomMessageRow: View {
         }
     }
 }
+

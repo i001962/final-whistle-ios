@@ -817,6 +817,27 @@ final class IdentityStore: ObservableObject {
         )
     }
 
+    /// Upload a prepared JPEG as this FID's message image: hash it,
+    /// sign the binding message with the FID's Ed25519 signer key, and
+    /// upload it to Castrater. Returns the public URL, stable per FID
+    /// and content hash. The caller sends that URL as an image embed
+    /// on the cast. See docs/image-upload-api.md for the endpoint
+    /// contract.
+    func uploadImage(jpeg: Data) async throws -> String {
+        guard let fid = record?.fid else { throw IdentityError.notSignedIn }
+        let seed = try signerSeed()
+        let sha256Hex = Data(SHA256.hash(data: jpeg)).hexString
+        let signer = try Ed25519Signer(seed: seed)
+        let signature = try signer.sign(
+            ImageUploadService.signatureMessage(fid: fid.value, sha256Hex: sha256Hex)
+        )
+        return try await ImageUploadService.uploadImage(
+            jpeg: jpeg, fid: fid.value,
+            signerPublicKeyHex: signer.publicKey.hexString,
+            sha256Hex: sha256Hex, signatureHex: signature.hexString
+        )
+    }
+
     enum IdentityError: Error, LocalizedError {
         case badSeed
         case badCustody

@@ -196,7 +196,7 @@ struct CastEmbedsView: View {
                         }
                         ForEach(links, id: \.self) { url in
                             LinkPreviewView(url: url)
-                                .frame(width: 280)
+                                .frame(width: 280, height: 180)
                         }
                     }
                 }
@@ -282,7 +282,7 @@ private struct EmbedImageTile: View {
     /// portrait does not shrink to a sliver.
     private var tileWidth: CGFloat {
         guard let image, image.size.height > 0 else { return 240 }
-        return min(320, max(120, 180 * (image.size.width / image.size.height)))
+        return min(320, max(100, 180 * (image.size.width / image.size.height)))
     }
 
     var body: some View {
@@ -547,13 +547,17 @@ private struct LPLinkViewRepresentable: UIViewRepresentable {
     /// SwiftUI gives it that height instead of a fixed one. A video
     /// link is tall (thumbnail + title); an article link is short.
     /// Without this the view overflowed its frame and overlapped the
-    /// action row and the next cast.
+    /// action row and the next cast. When the caller proposes a
+    /// height (the embed strip forces 180 so every tile matches),
+    /// respect it instead of the tall natural height: the card fills
+    /// the tile and clips, rather than stretching the whole strip.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: LPLinkView, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0 else { return nil }
         let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         guard fitting.height > 0 else { return nil }
-        return CGSize(width: width, height: fitting.height)
+        let height = proposal.height.map { min($0, fitting.height) } ?? fitting.height
+        return CGSize(width: width, height: height)
     }
 }
 

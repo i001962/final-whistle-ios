@@ -214,12 +214,18 @@ struct FeedService {
     /// per (fid, target, type), but the read path should not assume
     /// the node never repeats one.
     static func fanFIDs(for club: Club) async throws -> [FID] {
+        try await fanFIDs(forLinkType: club.linkType)
+    }
+
+    /// All FIDs holding one Link type to the registry, following
+    /// pagination until the token is empty. Deduplicated by FID.
+    static func fanFIDs(forLinkType linkType: String) async throws -> [FID] {
         var out: [FID] = []
         var seen = Set<UInt64>()
         var token: String? = nil
         repeat {
             let page = try await linksByTargetFid(
-                targetFID: FansRegistry.targetFID, linkType: club.linkType, pageToken: token
+                targetFID: FansRegistry.targetFID, linkType: linkType, pageToken: token
             )
             for message in page.messages {
                 if let fid = message.data?.fid, seen.insert(fid.value).inserted {

@@ -575,11 +575,15 @@ private struct FanListView: View {
     @EnvironmentObject private var identity: IdentityStore
     @EnvironmentObject private var router: Router
     @State private var fanFIDs: [FID] = []
+    @State private var loading = false
     @State private var failed: String?
 
     var body: some View {
         Group {
-            if fanFIDs.isEmpty {
+            if loading && fanFIDs.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if fanFIDs.isEmpty {
                 VStack(spacing: 8) {
                     CachedImage(url: club.crestURL)
                         .frame(width: 72, height: 72)
@@ -587,6 +591,17 @@ private struct FanListView: View {
                     Text(club.name)
                         .font(.headline)
                         .foregroundStyle(Color.fwText)
+                    if let failed {
+                        Text(failed)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.fwMuted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    } else {
+                        Text("No fans yet")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.fwMuted)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -611,6 +626,8 @@ private struct FanListView: View {
     }
 
     private func refresh() async {
+        loading = true
+        defer { loading = false }
         do {
             var fids = try await directory.refreshFans(for: club)
             // The viewer is not shown in the list for their own club.
@@ -620,6 +637,7 @@ private struct FanListView: View {
             // Blocked fans stay hidden.
             fids.removeAll { ModerationStore.shared.isBlocked($0) }
             fanFIDs = fids
+            failed = nil
             for fid in fids {
                 await directory.loadUser(fid: fid)
                 await directory.loadClubs(fid: fid)

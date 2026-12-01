@@ -185,9 +185,28 @@ enum FanAttestationService {
     }
 
     /// The FIDs that declared one club, newest first by the node's
-    /// page order. Follows pagination; deduplicated by FID.
+    /// page order. A club is one club across leagues: the list
+    /// merges every Link that names it, the Premier League follow,
+    /// the Champions League follow, and the favorite, so a fan who
+    /// favorited Liverpool shows up in the Liverpool fan list even
+    /// when their follow Link is missing. Follows pagination per
+    /// Link type; deduplicated by FID.
     static func fans(for club: Club) async throws -> [FID] {
-        try await FeedService.fanFIDs(for: club)
+        // Every Link type that names this club: one per league entry
+        // that shares the code, plus the favorite.
+        var linkTypes = ClubRegistry.all
+            .filter { $0.code == club.code }
+            .map { $0.linkType }
+        linkTypes.append(favoriteLinkType(for: club))
+        var out: [FID] = []
+        var seen = Set<UInt64>()
+        for linkType in linkTypes {
+            let fids = try await FeedService.fanFIDs(forLinkType: linkType)
+            for fid in fids where seen.insert(fid.value).inserted {
+                out.append(fid)
+            }
+        }
+        return out
     }
 
     /// Whether the signed-in fan follows this fan. Reads the follow

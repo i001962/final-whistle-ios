@@ -23,7 +23,7 @@ enum FanAttestationService {
             let page = try await FeedService.linksByFid(fid: fid, pageToken: token)
             for message in page.messages {
                 guard let body = message.data?.linkBody,
-                      body.targetFid == FansRegistry.targetFID,
+                      body.targetFid?.value == FansRegistry.targetFID,
                       let type = body.type,
                       let club = ClubRegistry.club(forCode: type),
                       !out.contains(club) else { continue }

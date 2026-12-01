@@ -146,13 +146,20 @@ struct FeedService {
     /// data.linkBody.targetFid, hash, signer, data.fid,
     /// data.timestamp. The linkBody targetFid key is camelCase in the
     /// JSON; do not assume the v2 user shape.
+    ///
+    /// fid and targetFid are FID, not UInt64: the node serializes
+    /// some FIDs as JSON strings, not numbers. Page 18 of FID 4163's
+    /// links carries targetFid "4294967354" (a string) for a native
+    /// FID, and a plain UInt64 decode rejects the whole page with a
+    /// typeMismatch, which surfaced as "Could not save" on every club
+    /// pick. FID decodes either form, so the page reads.
     struct LinkMessage: Decodable {
         struct Data: Decodable {
             struct LinkBody: Decodable {
                 let type: String?
-                let targetFid: UInt64?
+                let targetFid: FID?
             }
-            let fid: UInt64?
+            let fid: FID?
             let timestamp: UInt32?
             let linkBody: LinkBody?
         }
@@ -215,8 +222,8 @@ struct FeedService {
                 targetFID: FansRegistry.targetFID, linkType: club.code, pageToken: token
             )
             for message in page.messages {
-                if let fidValue = message.data?.fid, seen.insert(fidValue).inserted {
-                    out.append(FID(fidValue))
+                if let fid = message.data?.fid, seen.insert(fid.value).inserted {
+                    out.append(fid)
                 }
             }
             token = page.nextPageToken

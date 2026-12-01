@@ -420,13 +420,18 @@ private struct EmbedVideoTile: View {
                     ProgressView().tint(.white)
                 }
             }
-            // Fill the frame the parent gives (180pt strip tile, 200pt
-            // lone) and clip: a portrait poster is taller than the
-            // frame, and without this it draws over the card.
-            .aspectRatio(16.0 / 9.0, contentMode: .fill)
+            // Fill exactly the frame the parent gives (180pt strip
+            // tile, 200pt lone) and clip: the poster is a portrait
+            // 360x640 JPEG, and .aspectRatio(16/9, .fill) does NOT
+            // cap the height — it lets the portrait image drive the
+            // tile to full-screen height, painting over the author
+            // name and cast text. A definite maxHeight frame plus
+            // clipped crops the poster to the tile instead.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
         .buttonStyle(.plain)
+        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.fwLine, lineWidth: 1))
         .accessibilityLabel("Video, \(url.host ?? "link")")

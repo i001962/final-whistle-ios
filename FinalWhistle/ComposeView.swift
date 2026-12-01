@@ -47,8 +47,8 @@ struct ComposeView: View {
     /// as its picture, nowhere else. The user writes around it and
     /// hits Post, and the images travel as embeds, derived from the
     /// shortcodes in the text at post time — backspacing an emoji
-    /// out of the editor un-attaches it. The embed budget is 2 total
-    /// (1 when quoting), shared with links. The shortcode is the
+    /// out of the editor un-attaches it. The embed budget is 4 total
+    /// (3 when quoting), shared with links. The shortcode is the
     /// emoji (inline, looked up by pack and emoji id); the image is
     /// the sticker (the embed the shortcode resolves to). The two
     /// are kept separate: the text carries the emoji reference, the
@@ -59,7 +59,7 @@ struct ComposeView: View {
 
     /// A photo attached to this post. Picking a photo uploads it to
     /// Castrater and stores the returned public URL; the URL travels
-    /// as an image embed at post time, counting against the 2-embed
+    /// as an image embed at post time, counting against the 4-embed
     /// budget like a link. The photo is uploaded as soon as it is
     /// picked, so posting never waits on the upload. To remove it,
     /// the user taps the X on the thumbnail; the upload itself is
@@ -136,9 +136,10 @@ struct ComposeView: View {
     /// the text is not added twice, and the embed budget caps how
     /// many fit. To remove one, the user backspaces it out of the
     /// editor; the embeds are derived from the text at post time, so
-    /// a deleted emoji is not sent.
+    /// a deleted emoji is not sent. When the last free slot fills,
+    /// the tray closes on its own — there is nothing left to add.
     private func attachSticker(url: String) {
-        let budget = quoted != nil ? 1 : 2
+        let budget = quoted != nil ? CastMedia.maxEmbeds - 1 : CastMedia.maxEmbeds
         guard let shortcode = StickerStore.shared.shortcode(for: url),
               !text.contains(shortcode),
               StickerStore.shared.stickerURLs(forShortcodesIn: text).count < budget
@@ -154,6 +155,26 @@ struct ComposeView: View {
         } else {
             text += " " + shortcode + " "
         }
+        if embedsRemaining <= 0 {
+            showStickerTray = false
+        }
+    }
+
+    /// Embed slots still free for this post: the budget minus the
+    /// stickers already in the text, the uploaded photo, and the
+    /// link field when it holds a valid link. When it hits zero the
+    /// affordances close — the smiley and photo buttons disable, the
+    /// link field disables while empty, and the tray shuts — so the
+    /// user cannot add a fifth embed that would never send. The
+    /// smiley stays enabled while the tray is open, so the user can
+    /// always close it; the link field stays enabled while it holds
+    /// a link, so the user can delete the link to free a slot.
+    private var embedsRemaining: Int {
+        let budget = quoted != nil ? CastMedia.maxEmbeds - 1 : CastMedia.maxEmbeds
+        let stickers = StickerStore.shared.stickerURLs(forShortcodesIn: text).count
+        let photo = uploadedImageURL != nil ? 1 : 0
+        let link = (!trimmedLink.isEmpty && linkError == nil) ? 1 : 0
+        return max(0, budget - stickers - photo - link)
     }
 
     private let maxLength = 320
@@ -394,6 +415,12 @@ struct ComposeView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        // No room for another embed: the field closes
+                        // while empty, so a link typed here cannot
+                        // silently fail to attach. It stays open while
+                        // it holds a link, so the user can delete the
+                        // link to free a slot.
+                        .disabled(embedsRemaining <= 0 && trimmedLink.isEmpty)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -453,13 +480,17 @@ struct ComposeView: View {
                             .foregroundStyle(showStickerTray ? Color.fwAccent : Color.fwAccentSoft)
                     }
                     .accessibilityLabel("Add an emoji")
+                    // No room for another embed: the tray cannot open
+                    // an empty picker. It stays enabled while the tray
+                    // is open, so the user can always close it.
+                    .disabled(embedsRemaining <= 0 && !showStickerTray)
                     PhotosPicker(selection: $pickedPhoto, matching: .images) {
                         Image(systemName: "photo")
                             .font(.title2)
                             .foregroundStyle(Color.fwAccentSoft)
                     }
                     .accessibilityLabel("Add a photo")
-                    .disabled(isUploadingImage || uploadedImageURL != nil)
+                    .disabled(isUploadingImage || uploadedImageURL != nil || embedsRemaining <= 0)
                     Text("\(text.count)/\(maxLength)")
                         .font(.footnote)
                         .foregroundStyle(text.count > maxLength ? .red : .secondary)
@@ -517,10 +548,9 @@ struct ComposeView: View {
             // Gather embeds: stickers first (explicit), then links.
             // The stickers are derived from the shortcodes in the
             // text, so an emoji the user backspaced out of the
-            // editor is not sent. The embed budget is 2 total; a
-            // quote already takes 1, so a quote leaves room for 1
-            // link and a plain post or reply leaves room for 2. When
-            // the budget is tight the stickers win and the links
+            // editor is not sent. The embed budget is 4 total; a
+            // quote already takes 1, so a quote leaves room for 3.
+            // When the budget is tight the stickers win and the links
             // past the budget stay as text. Every bare link that is
             // attached is removed from the text, so the post does
             // not show the URL as text above the picture or card.
@@ -543,7 +573,7 @@ struct ComposeView: View {
             for url in linkURLs(in: text) where !candidates.contains(url) {
                 candidates.append(url)
             }
-            let embedBudget = quoted != nil ? 1 : 2
+            let embedBudget = quoted != nil ? CastMedia.maxEmbeds - 1 : CastMedia.maxEmbeds
             let stickerEmbeds = Array(StickerStore.shared.stickerURLs(forShortcodesIn: text).prefix(embedBudget))
             let links = Array(candidates.prefix(max(0, embedBudget - stickerEmbeds.count)))
             let embeds = stickerEmbeds + links

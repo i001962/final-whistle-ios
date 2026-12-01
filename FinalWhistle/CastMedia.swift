@@ -9,6 +9,13 @@ import SwiftUI
 /// Farcaster's image CDN resizes on request, so the feed loads a w=1200
 /// variant instead of the full original.
 enum CastMedia {
+    /// Hypersnap's embed cap: 4 per cast. Hypersnap V20 (Aug 2026)
+    /// raised it from 2 for every FID — confirmed via Quilcast's
+    /// `MAX_EMBEDS = 4` and Cassie's note that Hypersnap ignores
+    /// Farcaster Pro and lets anyone use four embeds. A quoted cast
+    /// still takes one slot, so a quote leaves 3.
+    static let maxEmbeds = 4
+
     /// True when the URL is an image. Read off the path extension,
     /// which ignores any query or fragment: a client may append a
     /// fragment to an embed URL (`redcard.webp#e=65f63a70`, mvr's

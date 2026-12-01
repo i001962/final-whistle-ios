@@ -106,7 +106,7 @@ struct RoomView: View {
     /// A photo attached to this message. Picking a photo uploads it
     /// to Castrater and stores the returned public URL; the URL
     /// travels as an image embed at send time, counting against the
-    /// 2-embed budget like a sticker. The photo is uploaded as soon
+    /// 4-embed budget like a sticker. The photo is uploaded as soon
     /// as it is picked, so sending never waits on the upload. To
     /// remove it, the user taps the X on the thumbnail; the upload
     /// itself is content-addressed, so a removed photo simply is
@@ -336,6 +336,10 @@ struct RoomView: View {
                         .foregroundStyle(showStickerTray ? Color.fwAccent : Color.fwMuted)
                 }
                 .accessibilityLabel("Stickers")
+                // No room for another embed: the tray cannot open an
+                // empty picker. It stays enabled while the tray is
+                // open, so the user can always close it.
+                .disabled(embedsRemaining <= 0 && !showStickerTray)
 
                 PhotosPicker(selection: $pickedPhoto, matching: .images) {
                     Image(systemName: "photo")
@@ -343,7 +347,7 @@ struct RoomView: View {
                         .foregroundStyle(Color.fwMuted)
                 }
                 .accessibilityLabel("Add a photo")
-                .disabled(isUploadingImage || uploadedImageURL != nil)
+                .disabled(isUploadingImage || uploadedImageURL != nil || embedsRemaining <= 0)
 
                 // The editor shows the emoji itself, not the
                 // delimiter: a tapped emoji sits in the sentence as
@@ -393,14 +397,16 @@ struct RoomView: View {
     /// Add a sticker to the draft being written: its shortcode goes
     /// into the text, and the editor shows it inline as its picture.
     /// Nothing posts until the user hits send. A sticker already in
-    /// the draft is not added twice, and a cast holds at most 2
-    /// embeds, so the third tap is ignored. To remove one, the user
+    /// the draft is not added twice, and a cast holds at most 4
+    /// embeds, so the fifth tap is ignored. To remove one, the user
     /// backspaces it out of the editor; the embeds are derived from
-    /// the text at send time, so a deleted emoji is not sent.
+    /// the text at send time, so a deleted emoji is not sent. When
+    /// the last free slot fills, the tray closes on its own — there
+    /// is nothing left to add.
     private func addStickerToDraft(url: String) {
         guard let shortcode = StickerStore.shared.shortcode(for: url) else { return }
         guard !draft.contains(shortcode),
-              StickerStore.shared.stickerURLs(forShortcodesIn: draft).count < 2
+              StickerStore.shared.stickerURLs(forShortcodesIn: draft).count < CastMedia.maxEmbeds
         else { return }
         StickerStore.shared.recordUse(url: url)
         if draft.isEmpty {
@@ -410,6 +416,21 @@ struct RoomView: View {
         } else {
             draft += " " + shortcode + " "
         }
+        if embedsRemaining <= 0 {
+            showStickerTray = false
+        }
+    }
+
+    /// Embed slots still free for this message: the budget minus the
+    /// stickers already in the draft and the uploaded photo. When it
+    /// hits zero the affordances close — the smiley and photo buttons
+    /// disable, and the tray shuts — so the user cannot add a fifth
+    /// embed that would never send. The smiley stays enabled while
+    /// the tray is open, so the user can always close it.
+    private var embedsRemaining: Int {
+        let stickers = StickerStore.shared.stickerURLs(forShortcodesIn: draft).count
+        let photo = uploadedImageURL != nil ? 1 : 0
+        return max(0, CastMedia.maxEmbeds - stickers - photo)
     }
 
     /// Upload a picked photo and store its public URL for this
@@ -472,10 +493,10 @@ struct RoomView: View {
         // identifier in the embed instead; new sends use the URL, and
         // the emoji:// read path in CastMedia stays for those casts.)
         // An uploaded photo rides as an image embed too, after the
-        // stickers, if the 2-embed budget has room. It is not in the
+        // stickers, if the 4-embed budget has room. It is not in the
         // text, so it is never stripped; it just travels as the URL.
-        var embeds = Array(StickerStore.shared.stickerURLs(forShortcodesIn: text).prefix(2))
-        if let uploadedImageURL, embeds.count < 2 {
+        var embeds = Array(StickerStore.shared.stickerURLs(forShortcodesIn: text).prefix(CastMedia.maxEmbeds))
+        if let uploadedImageURL, embeds.count < CastMedia.maxEmbeds {
             embeds.append(uploadedImageURL)
         }
         do {

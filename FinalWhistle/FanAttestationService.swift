@@ -41,10 +41,16 @@ enum FanAttestationService {
     /// clubs that failed to write, so the caller can leave those in
     /// their old state and show the failure plainly. Callers confirm
     /// on screen only after re-reading from the node.
+    ///
+    /// MainActor: IdentityStore is @MainActor, so its `record` and
+    /// `link` are main-actor-isolated; a non-isolated static func
+    /// cannot touch them. The network calls inside are async, so
+    /// they suspend rather than block the main thread.
+    @MainActor
     static func setMyClubs(
         identity: IdentityStore, desired: [Club]
     ) async -> (failed: [Club], error: Error?) {
-        guard let fid = identity.record?.fid else { return ([], IdentityError.notSignedIn) }
+        guard let fid = identity.record?.fid else { return ([], IdentityStore.IdentityError.notSignedIn) }
         let current: [Club]
         do {
             current = try await myClubs(fid: fid)
@@ -84,6 +90,8 @@ enum FanAttestationService {
 
     /// Whether the signed-in fan follows this fan. Reads the follow
     /// Link directly; a 404 means not following.
+    /// MainActor: reads IdentityStore.record.
+    @MainActor
     static func isFollowing(identity: IdentityStore, fanFID: FID) async -> Bool {
         guard let fid = identity.record?.fid else { return false }
         do {
@@ -95,11 +103,15 @@ enum FanAttestationService {
     }
 
     /// Follow a fan (LinkAdd type "follow"). Returns the message hash.
+    /// MainActor: calls IdentityStore.link.
+    @MainActor
     static func follow(identity: IdentityStore, fanFID: FID) async throws -> String {
         try await identity.link(type: "follow", targetFID: fanFID.value)
     }
 
     /// Unfollow a fan (LinkRemove type "follow"). Returns the message hash.
+    /// MainActor: calls IdentityStore.link.
+    @MainActor
     static func unfollow(identity: IdentityStore, fanFID: FID) async throws -> String {
         try await identity.link(type: "follow", targetFID: fanFID.value, remove: true)
     }

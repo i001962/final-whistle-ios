@@ -270,33 +270,55 @@ struct EmbedImageView: View {
 private struct EmbedImageTile: View {
     let url: URL
     let onTap: (URL) -> Void
+    @State private var image: UIImage?
+
+    /// The tile is a fixed height; its width follows the picture's
+    /// aspect ratio, so a portrait shot gets a tall narrow tile and
+    /// a landscape one a wide tile. The old fixed 240x180 frame
+    /// cropped every portrait picture to a thin horizontal band —
+    /// the FPL team screenshot read as a sliver in the strip and
+    /// only showed as a vertical image when tapped. Width is
+    /// clamped so a panorama does not eat the strip and a very tall
+    /// portrait does not shrink to a sliver.
+    private var tileWidth: CGFloat {
+        guard let image, image.size.height > 0 else { return 240 }
+        return min(320, max(120, 180 * (image.size.width / image.size.height)))
+    }
 
     var body: some View {
         Button { onTap(url) } label: {
-            AsyncImage(url: CastMedia.sizedImageURL(url, variant: "w=600")) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    ZStack {
-                        Color.fwPanelSoft
-                        Image(systemName: "photo").foregroundStyle(Color.fwMuted)
-                    }
-                case .empty:
+            Group {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
                     ZStack {
                         Color.fwPanelSoft
                         ProgressView().tint(Color.fwLime)
                     }
-                @unknown default:
-                    Color.fwPanelSoft
                 }
             }
         }
         .buttonStyle(.plain)
-        .frame(width: 240, height: 180)
+        .frame(width: tileWidth, height: 180)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.fwLine, lineWidth: 1))
         .accessibilityLabel("Image")
+        .task(id: url) { await load() }
+    }
+
+    /// Same load as CachedImage (shared ImageCache, w=600 variant),
+    /// but the tile keeps the decoded image so it can size itself
+    /// to the picture's aspect ratio.
+    private func load() async {
+        let sized = CastMedia.sizedImageURL(url, variant: "w=600")
+        if let cached = ImageCache.shared.image(for: sized) {
+            image = cached
+            return
+        }
+        guard let (data, _) = try? await URLSession.shared.data(from: sized),
+              let decoded = UIImage(data: data) else { return }
+        ImageCache.shared.set(decoded, for: sized)
+        image = decoded
     }
 }
 

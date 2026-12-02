@@ -1261,6 +1261,10 @@ enum SnapExamples {
 struct SnapCardView: View {
     let definition: SnapDefinition
     var selfFID: Int64 = 0
+    /// The cast this snap is attached to, so a snap can reply to it
+    /// (Score Square Finalize posts the winners reply). Nil when the
+    /// card renders without a parent cast.
+    var parentCast: Cast? = nil
 
     @State private var spec: SnapRenderSpec?
     @State private var inputs: [String: SnapValue] = [:]
@@ -1284,7 +1288,7 @@ struct SnapCardView: View {
             .padding(.bottom, 4)
 
             if definition.id == "score-square" {
-                ScoreSquareView(snapID: definition.url.absoluteString, match: ScoreSquareMatch.from(url: definition.url))
+                ScoreSquareView(snapID: definition.url.absoluteString, match: ScoreSquareMatch.from(url: definition.url), parentCast: parentCast)
             } else if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 60)

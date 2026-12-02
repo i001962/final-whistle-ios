@@ -246,7 +246,7 @@ struct CastEmbedsView: View {
             // snap check is async; a link moves here once confirmed.
             ForEach(snapLinks, id: \.self) { url in
                 if let def = snapDefs[url] {
-                    SnapCardView(definition: def)
+                    SnapCardView(definition: def, parentCast: cast)
                 }
             }
 

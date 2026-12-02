@@ -47,6 +47,9 @@ final class ScoreSquareStore: ObservableObject {
         var shuffled = false
         var halfTime: (home: Int, away: Int)? = nil
         var fullTime: (home: Int, away: Int)? = nil
+        /// True once the creator finalizes. Scores lock and the
+        /// winners reply goes out.
+        var finalized = false
     }
 
     @Published private(set) var games: [String: Game] = [:]
@@ -91,13 +94,22 @@ final class ScoreSquareStore: ObservableObject {
 
     func setHalfTime(snapID: String, home: Int, away: Int) {
         var g = game(for: snapID)
+        guard !g.finalized else { return }
         g.halfTime = (home, away)
         games[snapID] = g
     }
 
     func setFullTime(snapID: String, home: Int, away: Int) {
         var g = game(for: snapID)
+        guard !g.finalized else { return }
         g.fullTime = (home, away)
+        games[snapID] = g
+    }
+
+    /// Lock the scores. Call after the winners reply posts.
+    func finalize(snapID: String) {
+        var g = game(for: snapID)
+        g.finalized = true
         games[snapID] = g
     }
 
@@ -111,6 +123,11 @@ final class ScoreSquareStore: ObservableObject {
 struct ScoreSquareView: View {
     let snapID: String
     let match: ScoreSquareMatch
+    /// The cast this snap is attached to. Needed so Finalize can post
+    /// the winners reply to it. Nil when the card renders without a
+    /// parent cast (preview), in which case Finalize still locks the
+    /// scores but posts no reply.
+    var parentCast: Cast? = nil
 
     @EnvironmentObject private var identity: IdentityStore
     @ObservedObject private var store = ScoreSquareStore.shared
@@ -120,6 +137,9 @@ struct ScoreSquareView: View {
     /// The cell the creator tapped to set a score. Set when the grid
     /// is full; the confirmation dialog offers halftime / fulltime.
     @State private var scoreCell: (home: Int, away: Int)? = nil
+    /// Finalize in flight, and a post failure to show.
+    @State private var finalizing = false
+    @State private var finalizeError: String? = nil
 
     private var game: ScoreSquareStore.Game { store.game(for: snapID) }
     private var myFID: UInt64? { identity.record?.fid.value }
@@ -139,6 +159,30 @@ struct ScoreSquareView: View {
             matchHeader
             grid
             statusLine
+            if canSetScore, game.halfTime != nil, game.fullTime != nil, !game.finalized {
+                Button {
+                    Task { await finalizeGame() }
+                } label: {
+                    if finalizing {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Text("Finalize")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color(hex: "#050712"))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color(hex: "#a2e634"), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(finalizing)
+            }
+            if let finalizeError {
+                Text(finalizeError)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(hex: "#fea282"))
+            }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
@@ -243,8 +287,8 @@ struct ScoreSquareView: View {
         return Button {
             if game.shuffled {
                 // Board full: the creator sets the score by tapping
-                // the square that matches it.
-                if canSetScore {
+                // the square that matches it. Locked once finalized.
+                if canSetScore, !game.finalized {
                     scoreCell = (home, away)
                 }
             } else if let myFID {
@@ -277,7 +321,50 @@ struct ScoreSquareView: View {
             .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
-        .disabled(game.shuffled ? !canSetScore : (fid != nil || myFID == nil))
+        .disabled(game.shuffled ? (!canSetScore || game.finalized) : (fid != nil || myFID == nil))
+    }
+
+    /// Finalize: lock the scores and post the winners reply to the
+    /// parent cast. Halftime winner takes 40% of the fictitious pot,
+    /// fulltime winner 60%. If one player wins both, they take it all.
+    /// The reply only posts on success; a failure leaves the game
+    /// unfinalized so the creator can retry.
+    private func finalizeGame() async {
+        guard let ht = game.halfTime, let ft = game.fullTime else { return }
+        guard !game.finalized else { return }
+        finalizing = true
+        finalizeError = nil
+        defer { finalizing = false }
+        let htFID = store.winnerFID(for: game, score: ht)
+        let ftFID = store.winnerFID(for: game, score: ft)
+        if let parentCast {
+            let htTag = await tag(for: htFID)
+            let ftTag = await tag(for: ftFID)
+            let text: String
+            if let htFID, let ftFID, htFID == ftFID {
+                text = "Score Square final: \(match.home.code) \(ft.home)-\(ft.away) \(match.away.code). \(htTag) takes the pot, both halves. Just brags."
+            } else {
+                text = "Score Square final: \(match.home.code) \(ft.home)-\(ft.away) \(match.away.code). Halftime \(ht.home)-\(ht.away) winner \(htTag) takes 40% of the pot. Fulltime winner \(ftTag) takes 60%. Just brags."
+            }
+            do {
+                _ = try await identity.reply(to: parentCast, text: text)
+            } catch {
+                finalizeError = "Could not post the winners reply. Try again."
+                return
+            }
+        }
+        store.finalize(snapID: snapID)
+    }
+
+    /// The tag for a winner FID: @username when they have one (so it
+    /// becomes a real mention), else the display name, else fid.
+    private func tag(for fid: UInt64?) async -> String {
+        guard let fid else { return "no one" }
+        if let user = try? await FeedService.user(fid: FID(fid)) {
+            if let name = user.username, !name.isEmpty { return "@\(name)" }
+            if let name = user.displayName, !name.isEmpty { return name }
+        }
+        return "fid:\(fid)"
     }
 
     private func isWinningCell(key: String) -> Bool {
@@ -292,13 +379,21 @@ struct ScoreSquareView: View {
                 Text("Full! Squares shuffled.")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color(hex: "#a2e634"))
-                if canSetScore {
+                if game.finalized {
+                    Text("Finalized. Winners posted below.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color(hex: "#a6abd0"))
+                } else if canSetScore {
                     if game.halfTime == nil {
                         Text("Tap a square to set the halftime score.")
                             .font(.system(size: 13))
                             .foregroundStyle(Color(hex: "#a6abd0"))
                     } else if game.fullTime == nil {
                         Text("Halftime set. Tap a square to set the fulltime score.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(hex: "#a6abd0"))
+                    } else {
+                        Text("Both scores set. Hit Finalize to post the winners.")
                             .font(.system(size: 13))
                             .foregroundStyle(Color(hex: "#a6abd0"))
                     }
@@ -424,10 +519,10 @@ struct ScoreSquareHowToPlayView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Color(hex: "#f4f6ff"))
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Tap a square to enter. You can claim more than one.")
-                    Text("When all 25 squares are claimed, the pfps shuffle to random squares and the scores are revealed.")
-                    Text("Your final square is luck, not skill. The square you tapped is just your entry, the shuffle decides where you land.")
-                    Text("If the halftime score matches your square, you win. If the fulltime score matches, you win. Just brags.")
+                    Text("Tap a square to enter. Claim as many as you like.")
+                    Text("When the board fills, squares shuffle. Your pick is just an entry, luck decides your square.")
+                    Text("Halftime or fulltime score on your square wins. Just brags.")
+                    Text("Halftime winner takes 40% of the pot. Fulltime winner takes 60%.")
                 }
                 .font(.system(size: 15))
                 .foregroundStyle(Color(hex: "#a6abd0"))
@@ -437,15 +532,15 @@ struct ScoreSquareHowToPlayView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Color(hex: "#f4f6ff"))
                         if game.halfTime == nil {
-                            Text("When the whistle goes at halftime, tap the square that matches the halftime score to set it.")
+                            Text("At halftime, tap the square that matches the score.")
                                 .font(.system(size: 15))
                                 .foregroundStyle(Color(hex: "#a6abd0"))
                         } else if game.fullTime == nil {
-                            Text("Halftime is set. When the match ends, tap the square that matches the fulltime score to set it.")
+                            Text("Halftime is set. At fulltime, tap the square that matches the score, then hit Finalize.")
                                 .font(.system(size: 15))
                                 .foregroundStyle(Color(hex: "#a6abd0"))
                         } else {
-                            Text("Both scores are set. The winners are marked on the grid.")
+                            Text("Both scores are set. Hit Finalize to post the winners.")
                                 .font(.system(size: 15))
                                 .foregroundStyle(Color(hex: "#a6abd0"))
                         }

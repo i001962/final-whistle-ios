@@ -56,7 +56,8 @@ final class FanDirectory: ObservableObject {
 }
 
 /// The Fans tab: my favorite club and my followed clubs, then the
-/// clubs grouped by league with their fan counts and fan faces.
+/// clubs in one alphabetical list with their fan counts and fan
+/// faces.
 /// Tap a club row to follow it or unfollow it: the checkmark shows
 /// it is one of my clubs. The first club picked becomes the
 /// favorite automatically. Long-press a row for the actions menu:
@@ -183,21 +184,8 @@ struct FansView: View {
     }
 
     private var clubListSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            clubGroup(title: "Premier League", clubs: ClubRegistry.premierLeague)
-            clubGroup(title: "Champions League", clubs: ClubRegistry.championsLeague)
-        }
-        .navigationDestination(for: Club.self) { club in
-            FanListView(club: club, directory: directory)
-        }
-    }
-
-    private func clubGroup(title: String, clubs: [Club]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(Color.fwText)
-            ForEach(clubs) { club in
+            ForEach(ClubRegistry.all) { club in
                 ClubRow(
                     club: club,
                     isSelected: myClubs.contains(club),
@@ -207,6 +195,9 @@ struct FansView: View {
                     directory: directory
                 )
             }
+        }
+        .navigationDestination(for: Club.self) { club in
+            FanListView(club: club, directory: directory)
         }
     }
 
@@ -518,9 +509,47 @@ private struct ClubPickerView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    pickerGroup(title: "Premier League", clubs: ClubRegistry.premierLeague)
-                    pickerGroup(title: "Champions League", clubs: ClubRegistry.championsLeague)
+                VStack(alignment: .leading, spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(ClubRegistry.all) { club in
+                            Button {
+                                if chosen.contains(club.id) {
+                                    chosen.remove(club.id)
+                                } else {
+                                    chosen.insert(club.id)
+                                }
+                            } label: {
+                                VStack(spacing: 6) {
+                                    ZStack(alignment: .topTrailing) {
+                                        CachedImage(url: club.crestURL)
+                                            .frame(width: 56, height: 56)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        if chosen.contains(club.id) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(Color.fwLime)
+                                                .background(Color.fwBackground, in: Circle())
+                                                .offset(x: 6, y: -6)
+                                        }
+                                    }
+                                    Text(club.name)
+                                        .font(.caption)
+                                        .fontWeight(chosen.contains(club.id) ? .semibold : .regular)
+                                        .foregroundStyle(Color.fwText)
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(2)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(
+                                    chosen.contains(club.id) ? Color.fwPanelSoft : Color.fwPanel,
+                                    in: RoundedRectangle(cornerRadius: 16)
+                                )
+                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(club.name)\(chosen.contains(club.id) ? ", selected" : "")")
+                        }
+                    }
                 }
                 .padding(16)
             }
@@ -547,53 +576,6 @@ private struct ClubPickerView: View {
         }
     }
 
-    private func pickerGroup(title: String, clubs: [Club]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(Color.fwText)
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(clubs) { club in
-                    Button {
-                        if chosen.contains(club.id) {
-                            chosen.remove(club.id)
-                        } else {
-                            chosen.insert(club.id)
-                        }
-                    } label: {
-                        VStack(spacing: 6) {
-                            ZStack(alignment: .topTrailing) {
-                                CachedImage(url: club.crestURL)
-                                    .frame(width: 56, height: 56)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                if chosen.contains(club.id) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.fwLime)
-                                        .background(Color.fwBackground, in: Circle())
-                                        .offset(x: 6, y: -6)
-                                }
-                            }
-                            Text(club.name)
-                                .font(.caption)
-                                .fontWeight(chosen.contains(club.id) ? .semibold : .regular)
-                                .foregroundStyle(Color.fwText)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            chosen.contains(club.id) ? Color.fwPanelSoft : Color.fwPanel,
-                            in: RoundedRectangle(cornerRadius: 16)
-                        )
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(club.name)\(chosen.contains(club.id) ? ", selected" : "")")
-                }
-            }
-        }
-    }
 }
 
 /// The fan list for one club: rows with pfp, display name or

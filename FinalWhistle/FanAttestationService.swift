@@ -4,12 +4,10 @@ import Foundation
 ///
 /// The Link on Hypersnap is the source of truth; local state is a
 /// cache, not the source. A fan's clubs are Links from their FID to
-/// the Fans registry FID, one per club per league, with the type set
-/// to the club's 3-letter code plus a 2-letter ISO league qualifier
-/// ("EN" for the Premier League, "UC" for the Champions League),
-/// e.g. "LIVEN" for Premier League Liverpool, "LIVUC" for Champions
-/// League Liverpool. A fan follow is a separate Link: type
-/// "follow" to the fan's FID. Do not confuse the two.
+/// the Fans registry FID, one per club, with the type set to the
+/// club's 3- or 4-letter code, e.g. "LIV" for Liverpool. There are
+/// no leagues: one club, one Link. A fan follow is a separate Link:
+/// type "follow" to the fan's FID. Do not confuse the two.
 ///
 /// A fan has one favorite club and any number of followed clubs.
 /// The favorite is a Link too, with the type "FAV" plus the club
@@ -22,9 +20,9 @@ import Foundation
 /// labels clubs as self-declared and never shows a verified badge
 /// for club support.
 ///
-/// Legacy Link types ("LIV", "LIVU") still resolve: the fan list
-/// queries them alongside the new types, and unfollowing removes
-/// them, so nothing a fan already picked is lost.
+/// Legacy Link types ("LIVU", "LIVEN", "LIVUC") still resolve: the
+/// fan list queries them alongside the bare code, and unfollowing
+/// removes them, so nothing a fan already picked is lost.
 enum FanAttestationService {
     /// The Link type for a favorite club: "FAV" plus the 3-letter code.
     static func favoriteLinkType(for club: Club) -> String {
@@ -109,8 +107,7 @@ enum FanAttestationService {
         var failed: [Club] = []
         var firstError: Error?
         // Adds first, then removes: a fan who swaps clubs never
-        // briefly holds neither. The Link type is per league, so
-        // following Liverpool in both leagues writes two Links.
+        // briefly holds neither. One club, one Link.
         for club in desired where !currentTypes.contains(club.linkType) {
             do {
                 _ = try await identity.link(type: club.linkType, targetFID: FansRegistry.targetFID)
@@ -206,14 +203,13 @@ enum FanAttestationService {
     }
 
     /// The FIDs that declared one club, newest first by the node's
-    /// page order. A club is one club across leagues: the list
-    /// merges every Link that names it, the Premier League follow,
-    /// the Champions League follow, and the favorite, so a fan who
-    /// favorited Liverpool shows up in the Liverpool fan list even
-    /// when their follow Link is missing. Legacy Link types ("LIV",
-    /// "LIVU") are queried alongside the new ones, so fans who have
-    /// not migrated still show up. Follows pagination per Link
-    /// type; deduplicated by FID.
+    /// page order. The list merges every Link that names the club:
+    /// the bare code, the legacy suffixed types, and the favorite,
+    /// so a fan who favorited Liverpool shows up in the Liverpool
+    /// fan list even when their follow Link is missing. Legacy Link
+    /// types ("LIVU", "LIVEN", "LIVUC") are queried alongside the
+    /// bare code, so fans who have not migrated still show up.
+    /// Follows pagination per Link type; deduplicated by FID.
     static func fans(for club: Club) async throws -> [FID] {
         // Every Link type that names this club, new and legacy, plus
         // the favorite.

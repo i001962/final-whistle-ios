@@ -24,7 +24,7 @@ import {
   loadComputeModule,
   SYSCALL,
   sha256,
-} from "../../snap/pkgs/snap-compute/src/index.ts";
+} from "../../../snap/pkgs/snap-compute/src/index.ts";
 
 const FIXED_SEED = process.argv[2] ?? "score-square-bha-cry-2026-12-02";
 const OTHER_SEED = "score-square-bha-cry-2026-12-03";

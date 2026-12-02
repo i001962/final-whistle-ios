@@ -11,7 +11,7 @@
  *         (see README.md for the full steps).
  */
 import { readFileSync } from "node:fs";
-import { compile } from "../../snap/pkgs/snap-compute/src/index.ts";
+import { compile } from "../../../snap/pkgs/snap-compute/src/index.ts";
 import http from "node:http";
 
 const SNAP_SCRIPT = readFileSync("./randomness.snap", "utf8");

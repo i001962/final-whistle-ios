@@ -1177,15 +1177,17 @@ enum SnapFetcher {
         if ct.contains("text/html") { return nil }
         // Our own published snap JSON (Castrater): a Score Square match
         // or a Poll source. This is how snaps composed in the app now
-        // travel; the old query-param / bundled forms still work.
+        // travel; the old query-param / bundled forms still work. The
+        // format is the standard Snap JSON v1 (docs/snap-json-format.md);
+        // decoding also accepts the v0 shape (`id`, no `version`).
         if let snap = try? JSONDecoder().decode(PublishedSnapJSON.self, from: data) {
-            if snap.id == "score-square", let m = snap.match,
+            if snap.type == "score-square", let m = snap.match,
                let home = ClubRegistry.club(forCode: m.home),
                let away = ClubRegistry.club(forCode: m.away) {
                 let match = ScoreSquareMatch(home: home, away: away, creatorFID: m.creator)
                 return SnapDefinition(id: "score-square", url: url, title: "Score Square", source: nil, response: nil, scoreSquareMatch: match)
             }
-            if snap.id == "poll", let source = snap.source {
+            if snap.type == "poll", let source = snap.source {
                 return SnapDefinition(id: "poll", url: url, title: "Poll", source: source, response: nil)
             }
         }

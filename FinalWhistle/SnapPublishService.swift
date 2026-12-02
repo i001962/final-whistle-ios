@@ -22,13 +22,17 @@ import Foundation
 
 // MARK: - Snap JSON (the file published to Castrater)
 
-/// The JSON we publish for a snap. One file per snap instance.
-/// Score Square carries the match; the Poll carries its SnapScript source.
-/// This is our own format, not the FIP SnapResponse: Score Square is a
-/// native SwiftUI snap (no bytecode, no `ui` spec) and the Poll's source
-/// is SnapScript text, neither of which fits `SnapResponse` cleanly.
+/// The JSON we publish for a snap, in the standard Snap JSON v1 format
+/// (see docs/snap-json-format.md). One file per snap instance. Score
+/// Square carries the match; the Poll carries its SnapScript source.
+/// This is a generic, client-agnostic format, not a Final Whistle
+/// private format: any client can fetch it and render the snap if it
+/// knows the `type`. Decoding also accepts the original v0 shape
+/// (`id` instead of `type`, no `version`) so snaps already posted
+/// keep rendering.
 struct PublishedSnapJSON: Codable {
-    var id: String
+    var version: Int
+    var type: String
     var title: String
     var match: ScoreSquareMatchJSON?
     var source: String?
@@ -37,6 +41,41 @@ struct PublishedSnapJSON: Codable {
         var home: String
         var away: String
         var creator: UInt64?
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, type, id, title, match, source
+    }
+
+    init(version: Int = 1, type: String, title: String, match: ScoreSquareMatchJSON? = nil, source: String? = nil) {
+        self.version = version
+        self.type = type
+        self.title = title
+        self.match = match
+        self.source = source
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        if let t = try c.decodeIfPresent(String.self, forKey: .type) {
+            type = t
+        } else {
+            // v0 used `id` for the snap kind.
+            type = try c.decode(String.self, forKey: .id)
+        }
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? type
+        match = try c.decodeIfPresent(ScoreSquareMatchJSON.self, forKey: .match)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(type, forKey: .type)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(match, forKey: .match)
+        try c.encodeIfPresent(source, forKey: .source)
     }
 }
 
@@ -142,7 +181,7 @@ enum SnapPublishService {
     /// re-post of the same match reuses the same file.
     static func scoreSquareJSON(home: Club, away: Club, creator: UInt64?) throws -> (data: Data, filename: String) {
         let snap = PublishedSnapJSON(
-            id: "score-square",
+            type: "score-square",
             title: "Score Square",
             match: PublishedSnapJSON.ScoreSquareMatchJSON(home: home.code, away: away.code, creator: creator),
             source: nil
@@ -155,7 +194,7 @@ enum SnapPublishService {
     /// The Poll JSON (the bundled SnapScript source). Static content, so
     /// the same file is reused every time.
     static func pollJSON(source: String) throws -> (data: Data, filename: String) {
-        let snap = PublishedSnapJSON(id: "poll", title: "Poll", match: nil, source: source)
+        let snap = PublishedSnapJSON(type: "poll", title: "Poll", match: nil, source: source)
         let data = try JSONEncoder().encode(snap)
         return (data, "poll.json")
     }

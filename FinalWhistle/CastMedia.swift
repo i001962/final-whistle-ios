@@ -192,14 +192,29 @@ struct CastEmbedsView: View {
         cast.isShortcodeOnlyEmojiMessage ? [] : Set(cast.consumedInlineEmojiURLs)
     }
     private var stickers: [URL] { cast.imageEmbedURLs.filter { StickerStore.shared.isSticker($0) && !consumedURLs.contains($0) } }
-    private var images: [URL] { cast.imageEmbedURLs.filter { !StickerStore.shared.isSticker($0) && !consumedURLs.contains($0) } }
+    private var images: [URL] { cast.imageEmbedURLs.filter { !StickerStore.shared.isSticker($0) && !consumedURLs.contains($0) && snapDefs[$0] == nil } }
     private var videos: [URL] { cast.videoEmbedURLs }
     private var links: [URL] { cast.linkEmbedURLs }
     private var quotes: [CastEmbed.CastIDRef] { cast.quotedCasts }
     /// Links that are not snaps ride the strip / lone-link layout.
     private var regularLinks: [URL] { links.filter { snapDefs[$0] == nil } }
-    /// Links confirmed to be snaps render as full-width snap cards.
-    private var snapLinks: [URL] { links.filter { snapDefs[$0] != nil } }
+    /// Embeds confirmed to be snaps render as full-width snap cards.
+    /// This is not just `links`: a Castrater snap JSON is classified as
+    /// an image (see isImageURL), so it lands in `images` until the
+    /// snap check below confirms it and moves it here.
+    private var snapLinks: [URL] { cast.embedURLs.filter { snapDefs[$0] != nil } }
+
+    /// Castrater public files classified as images. A snap JSON lives at
+    /// the same /v1/public/files/ path as a photo, so it lands in
+    /// `images` too; the snap check in the task below sorts it out.
+    /// Based on the raw image embeds (not `images`) so it is stable
+    /// while `snapDefs` fills in.
+    private var castraterImageURLs: [URL] {
+        cast.imageEmbedURLs.filter {
+            !StickerStore.shared.isSticker($0) && !consumedURLs.contains($0)
+                && $0.host == "storage.castrater.xyz" && $0.path.hasPrefix("/v1/public/files/")
+        }
+    }
 
     var body: some View {
         Group {
@@ -254,10 +269,22 @@ struct CastEmbedsView: View {
                 QuotedCastView(ref: ref, onOpen: onOpenQuote)
             }
         }
-        .task(id: links) {
+        .task(id: links + castraterImageURLs) {
             // Confirm which links are snaps. Cached per URL, so a
             // re-render does not re-fetch.
             for url in links where snapDefs[url] == nil {
+                if let def = await SnapFetcher.fetch(url: url) {
+                    snapDefs[url] = def
+                }
+            }
+            // Castrater public files are classified as images
+            // (isImageURL returns true for the whole
+            // /v1/public/files/ path, since photos live there), so a
+            // snap JSON at a Castrater URL lands in `images` and never
+            // gets the snap check above. Check those too; a confirmed
+            // snap moves out of `images` into `snapLinks`, and a real
+            // photo fails the JSON decode and stays an image.
+            for url in castraterImageURLs where snapDefs[url] == nil {
                 if let def = await SnapFetcher.fetch(url: url) {
                     snapDefs[url] = def
                 }

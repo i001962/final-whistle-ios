@@ -136,14 +136,6 @@ enum ClubRegistry {
         return nil
     }
 
-    /// Every Link type that can name this club, new and legacy: the
-    /// code itself, plus the legacy suffixes "U", "EN", and "UC".
-    /// Used when removing a follow, so a legacy Link is removed
-    /// even though new follows write the bare code.
-    static func allLinkTypes(for club: Club) -> [String] {
-        [club.code, club.code + "U", club.code + "EN", club.code + "UC"]
-    }
-
     /// Every Link type that names this club, new and legacy, plus
     /// the favorite. Used by the fan list so fans with legacy Links
     /// still show up.

@@ -54,10 +54,17 @@ enum FanAttestationService {
     /// The followed clubs and the favorite club for one FID, read
     /// live from Hypersnap in a single scan of linksByFid. Only
     /// Links to the registry FID count. A 3-letter code is a
-    /// followed club; a "FAVxxx" type is the favorite.
-    static func myClubsAndFavorite(fid: FID) async throws -> (clubs: [Club], favorite: Club?) {
+    /// followed club; a "FAVxxx" type is the favorite. Also returns
+    /// the actual Link type each club was read from, keyed by club
+    /// id: unfollowing removes exactly those types, never more.
+    /// One club is one Link, so a fan with only the new bare code
+    /// has exactly one type to remove; a fan with a legacy type
+    /// ("LIVU", "LIVEN", "LIVUC") has that type removed too, so
+    /// nothing they already picked is left behind.
+    static func myClubsAndFavorite(fid: FID) async throws -> (clubs: [Club], favorite: Club?, linkTypesByClub: [String: [String]]) {
         var clubs: [Club] = []
         var favorite: Club?
+        var linkTypesByClub: [String: [String]] = [:]
         var token: String? = nil
         repeat {
             let page = try await FeedService.linksByFid(fid: fid, pageToken: token)
@@ -65,15 +72,20 @@ enum FanAttestationService {
                 guard let body = message.data?.linkBody,
                       body.targetFid?.value == FansRegistry.targetFID,
                       let type = body.type else { continue }
-                if let club = ClubRegistry.club(forLinkType: type), !clubs.contains(club) {
-                    clubs.append(club)
+                if let club = ClubRegistry.club(forLinkType: type) {
+                    if !clubs.contains(club) {
+                        clubs.append(club)
+                    }
+                    if !(linkTypesByClub[club.id]?.contains(type) ?? false) {
+                        linkTypesByClub[club.id, default: []].append(type)
+                    }
                 } else if favorite == nil, let club = club(forFavoriteLinkType: type) {
                     favorite = club
                 }
             }
             token = page.nextPageToken
         } while token != nil && !token!.isEmpty
-        return (clubs.sorted { $0.name < $1.name }, favorite)
+        return (clubs.sorted { $0.name < $1.name }, favorite, linkTypesByClub)
     }
 
     /// Reconcile the signed-in fan's clubs to the desired set. Writes
@@ -95,10 +107,12 @@ enum FanAttestationService {
         guard let fid = identity.record?.fid else { return ([], IdentityStore.IdentityError.notSignedIn) }
         let current: [Club]
         let favorite: Club?
+        let linkTypesByClub: [String: [String]]
         do {
             let read = try await myClubsAndFavorite(fid: fid)
             current = read.clubs
             favorite = read.favorite
+            linkTypesByClub = read.linkTypesByClub
         } catch {
             return ([], error)
         }
@@ -116,13 +130,14 @@ enum FanAttestationService {
                 if firstError == nil { firstError = error }
             }
         }
-        // Removes every Link type that can name the deselected club
-        // entry, new and legacy, so a legacy Link is removed even
-        // though new follows write the new type. Succeeds if any
-        // remove lands; a LinkRemove for a type that was never
-        // written is a no-op on the node.
+        // Removes exactly the Link types this fan actually holds
+        // for the deselected club, never more. One club is one
+        // Link, so a fan with only the new bare code removes one
+        // type; a fan with a legacy type has that type removed too.
+        // No speculative removes: a LinkRemove is only sent for a
+        // type the scan just saw on the node.
         for club in current where !desiredTypes.contains(club.linkType) {
-            let candidates = ClubRegistry.allLinkTypes(for: club)
+            let candidates = linkTypesByClub[club.id] ?? [club.linkType]
             var removed = false
             var lastError: Error?
             for type in candidates {

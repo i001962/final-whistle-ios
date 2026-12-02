@@ -218,6 +218,11 @@ struct FansView: View {
             showingSignIn = true
             return
         }
+        // Do not toggle while the clubs are reloading: loadMyClubs
+        // clears myClubs first, so a tap in that window would
+        // compute the desired set from an empty list and unfollow
+        // every other club. Wait for the reload to finish.
+        guard !loadingMyClubs else { return }
         let wasEmpty = myClubs.isEmpty
         let adding = !myClubs.contains(club)
         var desired = myClubs

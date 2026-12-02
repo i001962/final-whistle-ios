@@ -3,13 +3,14 @@ import Foundation
 /// One club: the id, the display name, the 3-letter code, the crest
 /// URL (a Wikipedia thumbnail), and the league it plays in. A club
 /// that plays in two leagues has two entries here, one per league,
-/// with distinct ids and distinct Link types: the Premier League
-/// entry uses the plain code, the Champions League entry appends
-/// "U", so following Liverpool in both leagues writes two Links.
-/// Do not invent new codes; if a club is added later, add one row
-/// here and one Link type, and do not change existing codes. All
-/// codes are 3 characters, distinct within a league, and every Link
-/// type fits the 8-character limit.
+/// with distinct ids and distinct Link types: the Link type is the
+/// code plus a 2-letter ISO qualifier for the league ("EN" for the
+/// Premier League, "UC" for the Champions League), so following
+/// Liverpool in both leagues writes two Links. Do not invent new
+/// codes; if a club is added later, add one row here and one Link
+/// type, and do not change existing codes. All codes are 3
+/// characters, distinct within a league, and every Link type fits
+/// the 8-character limit.
 struct Club: Identifiable, Hashable {
     let id: String
     let name: String
@@ -19,12 +20,24 @@ struct Club: Identifiable, Hashable {
     /// "Premier League" or "Champions League". Used to group the list.
     let league: String
 
-    /// The Hypersnap Link type for this league entry. Premier League
-    /// uses the plain code; Champions League appends "U", so a club
-    /// in both leagues has two distinct Links and can be followed
-    /// and unfollowed per league.
+    /// The 2-letter ISO qualifier for this league entry: "EN" for
+    /// the Premier League (England), "UC" for the Champions League.
+    /// Two letters, not one, so the qualifier is a generally known
+    /// ISO code rather than an invented letter. Add a new league by
+    /// adding its qualifier here and a row in the table below.
+    var leagueQualifier: String {
+        league == "Champions League" ? "UC" : "EN"
+    }
+
+    /// The Hypersnap Link type for this league entry: the 3-letter
+    /// code plus the 2-letter league qualifier, e.g. "LIVEN" for
+    /// Premier League Liverpool, "LIVUC" for Champions League
+    /// Liverpool. A club in both leagues has two distinct Links and
+    /// can be followed and unfollowed per league. Legacy Link types
+    /// ("LIV", "LIVU") still resolve via club(forLinkType:), so
+    /// nothing a fan already picked is lost.
     var linkType: String {
-        league == "Champions League" ? code + "U" : code
+        code + leagueQualifier
     }
 }
 
@@ -130,16 +143,66 @@ enum ClubRegistry {
     /// The club for a Link type, or nil when the type is not in the
     /// registry (a future club, or a typo). Callers ignore such
     /// Links for display: they do not crash and do not show an
-    /// unknown club chip. The Link type is league-specific: "LIV"
-    /// is Premier League Liverpool, "LIVU" is Champions League
-    /// Liverpool. A legacy plain code for a Champions League club
-    /// (the first UCL release used the plain code) still resolves
-    /// to that UCL club when no Premier League club uses the code.
+    /// unknown club chip. The Link type is league-specific: "LIVEN"
+    /// is Premier League Liverpool, "LIVUC" is Champions League
+    /// Liverpool. Legacy types still resolve so nothing a fan
+    /// already picked is lost: the bare code ("LIV") is Premier
+    /// League Liverpool, and code plus "U" ("LIVU") is Champions
+    /// League Liverpool. A legacy plain code for a Champions League
+    /// club whose code is not in the Premier League (the first UCL
+    /// release used the plain code, e.g. "RMA") still resolves to
+    /// that UCL club.
     static func club(forLinkType linkType: String) -> Club? {
+        // New format: code + 2-letter qualifier (e.g. "LIVEN", "LIVUC").
         if let club = all.first(where: { $0.linkType == linkType }) {
             return club
         }
+        // Legacy: code + "U" for UCL (e.g. "LIVU").
+        if linkType.count == 4, linkType.hasSuffix("U") {
+            let code = String(linkType.dropLast())
+            if let club = championsLeague.first(where: { $0.code == code }) {
+                return club
+            }
+        }
+        // Legacy: bare code (e.g. "LIV"). Prefer the Premier League
+        // entry; fall back to Champions League for codes that only
+        // exist there.
+        if let club = premierLeague.first(where: { $0.code == linkType }) {
+            return club
+        }
         return championsLeague.first { $0.code == linkType }
+    }
+
+    /// Every Link type that can name this league entry, new and
+    /// legacy. Premier League: the new type ("LIVEN") and the legacy
+    /// bare code ("LIV"). Champions League: the new type ("LIVUC")
+    /// and the legacy "U" suffix ("LIVU"), plus the bare code when
+    /// the code is not in the Premier League (the first UCL release
+    /// used plain codes, e.g. "RMA"). Used when removing a follow,
+    /// so a legacy Link is removed even though new follows write
+    /// the new type.
+    static func allLinkTypes(for club: Club) -> [String] {
+        if club.league == "Champions League" {
+            var types = [club.linkType, club.code + "U"]
+            if premierLeague.first(where: { $0.code == club.code }) == nil {
+                types.append(club.code)
+            }
+            return types
+        } else {
+            return [club.linkType, club.code]
+        }
+    }
+
+    /// Every Link type that names this club across leagues, new and
+    /// legacy, plus the favorite. Used by the fan list so fans with
+    /// legacy Links still show up.
+    static func allLinkTypesForClub(code: String) -> [String] {
+        var types: [String] = []
+        for entry in all where entry.code == code {
+            types.append(contentsOf: allLinkTypes(for: entry))
+        }
+        types.append("FAV" + code)
+        return Array(Set(types))
     }
 
     /// The club for a 3-letter code, preferring the Premier League

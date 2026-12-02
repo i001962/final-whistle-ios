@@ -4,8 +4,11 @@ import Foundation
 ///
 /// The Link on Hypersnap is the source of truth; local state is a
 /// cache, not the source. A fan's clubs are Links from their FID to
-/// the Fans registry FID, one per club, with the type set to the
-/// club's 3-letter code. A fan follow is a separate Link: type
+/// the Fans registry FID, one per club per league, with the type set
+/// to the club's 3-letter code plus a 2-letter ISO league qualifier
+/// ("EN" for the Premier League, "UC" for the Champions League),
+/// e.g. "LIVEN" for Premier League Liverpool, "LIVUC" for Champions
+/// League Liverpool. A fan follow is a separate Link: type
 /// "follow" to the fan's FID. Do not confuse the two.
 ///
 /// A fan has one favorite club and any number of followed clubs.
@@ -18,6 +21,10 @@ import Foundation
 /// A Link is not verification. Anyone can claim any club. The UI
 /// labels clubs as self-declared and never shows a verified badge
 /// for club support.
+///
+/// Legacy Link types ("LIV", "LIVU") still resolve: the fan list
+/// queries them alongside the new types, and unfollowing removes
+/// them, so nothing a fan already picked is lost.
 enum FanAttestationService {
     /// The Link type for a favorite club: "FAV" plus the 3-letter code.
     static func favoriteLinkType(for club: Club) -> String {
@@ -112,12 +119,26 @@ enum FanAttestationService {
                 if firstError == nil { firstError = error }
             }
         }
+        // Removes every Link type that can name the deselected club
+        // entry, new and legacy, so a legacy Link is removed even
+        // though new follows write the new type. Succeeds if any
+        // remove lands; a LinkRemove for a type that was never
+        // written is a no-op on the node.
         for club in current where !desiredTypes.contains(club.linkType) {
-            do {
-                _ = try await identity.link(type: club.linkType, targetFID: FansRegistry.targetFID, remove: true)
-            } catch {
+            let candidates = ClubRegistry.allLinkTypes(for: club)
+            var removed = false
+            var lastError: Error?
+            for type in candidates {
+                do {
+                    _ = try await identity.link(type: type, targetFID: FansRegistry.targetFID, remove: true)
+                    removed = true
+                } catch {
+                    lastError = error
+                }
+            }
+            if !removed, let err = lastError {
                 failed.append(club)
-                if firstError == nil { firstError = error }
+                if firstError == nil { firstError = err }
             }
         }
         // Unfollowing the favorite clears it: a favorite is always
@@ -189,15 +210,14 @@ enum FanAttestationService {
     /// merges every Link that names it, the Premier League follow,
     /// the Champions League follow, and the favorite, so a fan who
     /// favorited Liverpool shows up in the Liverpool fan list even
-    /// when their follow Link is missing. Follows pagination per
-    /// Link type; deduplicated by FID.
+    /// when their follow Link is missing. Legacy Link types ("LIV",
+    /// "LIVU") are queried alongside the new ones, so fans who have
+    /// not migrated still show up. Follows pagination per Link
+    /// type; deduplicated by FID.
     static func fans(for club: Club) async throws -> [FID] {
-        // Every Link type that names this club: one per league entry
-        // that shares the code, plus the favorite.
-        var linkTypes = ClubRegistry.all
-            .filter { $0.code == club.code }
-            .map { $0.linkType }
-        linkTypes.append(favoriteLinkType(for: club))
+        // Every Link type that names this club, new and legacy, plus
+        // the favorite.
+        let linkTypes = ClubRegistry.allLinkTypesForClub(code: club.code)
         var out: [FID] = []
         var seen = Set<UInt64>()
         for linkType in linkTypes {

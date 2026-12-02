@@ -64,6 +64,19 @@ struct ComposeView: View {
     /// away team before it can attach; the picker sets them, and the
     /// snap URL carries them as ?home=ARS&away=CHE.
     @State private var showScoreSquarePicker = false
+    /// True while a snap JSON is being published to Castrater.
+    @State private var snapPublishing = false
+    /// The publish error to show, if the upload failed. The snap still
+    /// attaches (match in the link) so posting is never blocked.
+    @State private var snapPublishError: String? = nil
+    /// Title of the snap attached via the publish flow. A Castrater URL
+    /// does not say which snap it is, so the title is remembered here
+    /// instead of derived from the link.
+    @State private var attachedSnapTitleOverride: String? = nil
+    /// The Poll's published URL, cached for the session so the same
+    /// static file is not re-uploaded (and re-charged) on every attach.
+    /// Read and written on the main actor only.
+    private static var cachedPollURL: String? = nil
     @State private var scoreSquareHome: Club? = nil
     @State private var scoreSquareAway: Club? = nil
 
@@ -210,6 +223,7 @@ struct ComposeView: View {
     /// Nil for any other link.
     private var attachedSnapTitle: String? {
         guard !trimmedLink.isEmpty else { return nil }
+        if let override = attachedSnapTitleOverride { return override }
         if let match = SnapExamples.all.first(where: { $0.definition.url.absoluteString == trimmedLink }) {
             return match.definition.title
         }
@@ -224,29 +238,89 @@ struct ComposeView: View {
 
     /// Attach an example snap: its URL goes into the link field, so
     /// it travels as the link embed and the feed renders it as an
-    /// interactive snap card.
+    /// interactive snap card. The Poll is published to Castrater first
+    /// (its JSON is static, so the URL is cached for the session);
+    /// other example snaps still attach by their bundled URL.
     private func attachSnap(_ snap: SnapDefinition) {
-        linkField = snap.url.absoluteString
-        showSnapPicker = false
+        guard snap.id == "poll", let source = snap.source else {
+            linkField = snap.url.absoluteString
+            attachedSnapTitleOverride = nil
+            showSnapPicker = false
+            return
+        }
+        if let cached = Self.cachedPollURL {
+            linkField = cached
+            attachedSnapTitleOverride = "Poll"
+            showSnapPicker = false
+            return
+        }
+        snapPublishing = true
+        snapPublishError = nil
+        Task {
+            do {
+                let (data, filename) = try SnapPublishService.pollJSON(source: source)
+                let url = try await SnapPublishService.uploadSnapJSON(data: data, filename: filename)
+                await MainActor.run {
+                    Self.cachedPollURL = url.absoluteString
+                    linkField = url.absoluteString
+                    attachedSnapTitleOverride = "Poll"
+                    snapPublishing = false
+                    showSnapPicker = false
+                }
+            } catch {
+                await MainActor.run {
+                    snapPublishError = error.localizedDescription
+                    linkField = snap.url.absoluteString
+                    attachedSnapTitleOverride = nil
+                    snapPublishing = false
+                    showSnapPicker = false
+                }
+            }
+        }
     }
 
-    /// Attach Score Square for a match: the snap URL carries the
-    /// home and away team codes as query params, and the feed renders
-    /// the grid for that match. The creator's FID rides along too, so
-    /// only the creator sees the score entry.
+    /// Attach Score Square for a match. The match JSON is published
+    /// to Castrater first and the embed points at that public URL, so
+    /// the snap is a real file, not a match spoofed in the link. If the
+    /// publish fails (empty snap wallet is the common cause), the snap
+    /// still attaches with the match in the link and the error is shown.
     private func attachScoreSquare(home: Club, away: Club) {
+        let creator = identity.record?.fid.value
+        // Fallback link (match in the query) if the publish fails.
         var components = URLComponents(url: SnapDefinition.scoreSquareURL, resolvingAgainstBaseURL: false)!
         var items = [
             URLQueryItem(name: "home", value: home.code),
             URLQueryItem(name: "away", value: away.code),
         ]
-        if let fid = identity.record?.fid.value {
+        if let fid = creator {
             items.append(URLQueryItem(name: "creator", value: String(fid)))
         }
         components.queryItems = items
-        linkField = components.url?.absoluteString ?? SnapDefinition.scoreSquareURL.absoluteString
-        showScoreSquarePicker = false
-        showSnapPicker = false
+        let fallbackURL = components.url?.absoluteString ?? SnapDefinition.scoreSquareURL.absoluteString
+        snapPublishing = true
+        snapPublishError = nil
+        Task {
+            do {
+                let (data, filename) = try SnapPublishService.scoreSquareJSON(home: home, away: away, creator: creator)
+                let url = try await SnapPublishService.uploadSnapJSON(data: data, filename: filename)
+                await MainActor.run {
+                    linkField = url.absoluteString
+                    attachedSnapTitleOverride = "Score Square"
+                    snapPublishing = false
+                    showScoreSquarePicker = false
+                    showSnapPicker = false
+                }
+            } catch {
+                await MainActor.run {
+                    snapPublishError = error.localizedDescription
+                    linkField = fallbackURL
+                    attachedSnapTitleOverride = "Score Square"
+                    snapPublishing = false
+                    showScoreSquarePicker = false
+                    showSnapPicker = false
+                }
+            }
+        }
     }
 
     /// Remove a URL from the text, but only where it is a bare
@@ -492,6 +566,20 @@ struct ComposeView: View {
                     Text("Snap attached: \(snapTitle)")
                         .font(.footnote)
                         .foregroundStyle(Color.fwAccentSoft)
+                }
+                if snapPublishing {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Publishing snap…")
+                            .font(.footnote)
+                            .foregroundStyle(Color.fwMuted)
+                    }
+                }
+                if let snapPublishError, !trimmedLink.isEmpty {
+                    Text(snapPublishError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
 
                 if showStickerTray {

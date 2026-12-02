@@ -102,6 +102,10 @@ struct SnapDefinition: Identifiable, Hashable {
     var title: String
     var source: String?
     var response: SnapResponse?
+    /// Score Square match from a published snap JSON (Castrater).
+    /// Nil for the old query-param snaps; the view falls back to
+    /// parsing the match out of the URL.
+    var scoreSquareMatch: ScoreSquareMatch? = nil
 
     static let pollURL = URL(string: "https://final-whistle.app/snaps/poll")!
     static let scoreSquareURL = URL(string: "https://final-whistle.app/snaps/score-square")!
@@ -1171,6 +1175,20 @@ enum SnapFetcher {
         // A snap serves JSON. HTML (a normal web page) is not a snap.
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if ct.contains("text/html") { return nil }
+        // Our own published snap JSON (Castrater): a Score Square match
+        // or a Poll source. This is how snaps composed in the app now
+        // travel; the old query-param / bundled forms still work.
+        if let snap = try? JSONDecoder().decode(PublishedSnapJSON.self, from: data) {
+            if snap.id == "score-square", let m = snap.match,
+               let home = ClubRegistry.club(forCode: m.home),
+               let away = ClubRegistry.club(forCode: m.away) {
+                let match = ScoreSquareMatch(home: home, away: away, creatorFID: m.creator)
+                return SnapDefinition(id: "score-square", url: url, title: "Score Square", source: nil, response: nil, scoreSquareMatch: match)
+            }
+            if snap.id == "poll", let source = snap.source {
+                return SnapDefinition(id: "poll", url: url, title: "Poll", source: source, response: nil)
+            }
+        }
         guard let decoded = try? JSONDecoder().decode(SnapResponse.self, from: data),
               decoded.isSnap else { return nil }
         return SnapDefinition(id: url.absoluteString, url: url, title: "Snap", source: nil, response: decoded)
@@ -1288,7 +1306,7 @@ struct SnapCardView: View {
             .padding(.bottom, 4)
 
             if definition.id == "score-square" {
-                ScoreSquareView(snapID: definition.url.absoluteString, match: ScoreSquareMatch.from(url: definition.url), parentCast: parentCast)
+                ScoreSquareView(snapID: definition.url.absoluteString, match: definition.scoreSquareMatch ?? ScoreSquareMatch.from(url: definition.url), parentCast: parentCast)
             } else if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 60)

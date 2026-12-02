@@ -534,19 +534,31 @@ private struct ProfileEditView: View {
         List {
             Section("Profile photo") {
                 HStack(spacing: 12) {
-                    if let pfpURL = identity.profile?.pfpURL {
-                        AsyncImage(url: pfpURL) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Color.fwPanelSoft
+                    PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                        ZStack(alignment: .bottomTrailing) {
+                            if let pfpURL = identity.profile?.pfpURL {
+                                AsyncImage(url: pfpURL) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color.fwPanelSoft
+                                }
+                                .frame(width: 64, height: 64)
+                                .clipShape(Circle())
+                            } else {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .font(.system(size: 64))
+                                    .foregroundStyle(Color.fwMuted)
+                            }
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .padding(5)
+                                .background(Color.fwAccent, in: Circle())
+                                .overlay(Circle().stroke(Color.fwBackground, lineWidth: 2))
                         }
-                        .frame(width: 64, height: 64)
-                        .clipShape(Circle())
-                    } else {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.system(size: 64))
-                            .foregroundStyle(Color.fwMuted)
                     }
+                    .disabled(photoBusy)
+                    .accessibilityLabel("Change profile photo")
                     TextField("Paste an image URL", text: $pfpURLField)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -555,10 +567,6 @@ private struct ProfileEditView: View {
                 HStack {
                     Button("Use URL") { Task { await setPFPFromURL() } }
                         .disabled(photoBusy || pfpURLField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                        Text("Choose from device")
-                    }
-                    .disabled(photoBusy)
                     if photoBusy {
                         ProgressView()
                     }
@@ -605,11 +613,12 @@ private struct ProfileEditView: View {
         }
     }
 
-    /// Pick a photo from the device, upload it to Castrater as this
-    /// FID's profile picture, and save the public URL as the pfp.
-    /// Same storage as the composer photo flow; uploadPFP signs the
-    /// binding message with this FID's signer key, so the URL is
-    /// stable per FID and content hash.
+    /// Pick a photo from the device, upload it to Castrater, and save
+    /// the public URL as the pfp. Uses the images endpoint (live and
+    /// verified) because the pfp endpoint /v1/files/pfp returns 404
+    /// on the running provider (route not deployed yet, 2026-12-01).
+    /// Switch back to uploadPFP when the pfp route is live. The JPEG
+    /// is the 512px square crop from ProfilePhotoService, right for a pfp.
     private func uploadPickedPhoto(_ item: PhotosPickerItem) async {
         photoBusy = true
         photoStatus = nil
@@ -621,7 +630,7 @@ private struct ProfileEditView: View {
                 photoStatus = "That photo could not be read."
                 return
             }
-            let url = try await identity.uploadPFP(jpeg: jpeg)
+            let url = try await identity.uploadImage(jpeg: jpeg)
             _ = try await identity.setPFP(url: url)
             pfpURLField = ""
         } catch {

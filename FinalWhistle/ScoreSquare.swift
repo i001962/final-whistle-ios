@@ -356,15 +356,21 @@ struct ScoreSquareView: View {
         store.finalize(snapID: snapID)
     }
 
-    /// The tag for a winner FID: @username when they have one (so it
-    /// becomes a real mention), else the display name, else fid.
+    /// The tag for a winner FID: @username when they have one, else
+    /// @ plus the FID number. The API returns "fid:XXXX" as a
+    /// fallback username for native FIDs; the "fid:" is dropped so
+    /// the tag reads @4294967327, not @fid:4294967327.
     private func tag(for fid: UInt64?) async -> String {
         guard let fid else { return "no one" }
         if let user = try? await FeedService.user(fid: FID(fid)) {
-            if let name = user.username, !name.isEmpty { return "@\(name)" }
-            if let name = user.displayName, !name.isEmpty { return name }
+            if let name = user.username, !name.isEmpty {
+                if name.hasPrefix("fid:") {
+                    return "@\(name.dropFirst(4))"
+                }
+                return "@\(name)"
+            }
         }
-        return "fid:\(fid)"
+        return "@\(fid)"
     }
 
     private func isWinningCell(key: String) -> Bool {

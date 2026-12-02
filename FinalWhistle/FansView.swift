@@ -70,6 +70,7 @@ struct FansView: View {
     @StateObject private var directory = FanDirectory()
     @State private var myClubs: [Club] = []
     @State private var favoriteClub: Club?
+    @State private var loadingMyClubs = false
     @State private var showingPicker = false
     @State private var showingSignIn = false
     @State private var failed: String?
@@ -122,9 +123,22 @@ struct FansView: View {
                 .fontWeight(.semibold)
                 .foregroundStyle(Color.fwAccentSoft)
             }
-            if identity.record != nil, !myClubs.isEmpty || favoriteClub != nil {
+            if identity.record != nil, loadingMyClubs && myClubs.isEmpty && favoriteClub == nil {
+                // The clubs are still being read from the node:
+                // a full linksByFid scan takes a moment, so show
+                // that it is working instead of an empty section.
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Loading your clubs")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.fwMuted)
+                }
+            } else if identity.record != nil, !myClubs.isEmpty || favoriteClub != nil {
                 if let favorite = favoriteClub {
-                    NavigationLink(value: favorite) {
+                    Button {
+                        router.openClub(favorite)
+                    } label: {
                         HStack(spacing: 10) {
                             CachedImage(url: favorite.crestURL)
                                 .frame(width: 48, height: 48)
@@ -251,6 +265,8 @@ struct FansView: View {
             favoriteClub = nil
             return
         }
+        loadingMyClubs = true
+        defer { loadingMyClubs = false }
         if let read = try? await FanAttestationService.myClubsAndFavorite(fid: fid) {
             myClubs = read.clubs
             favoriteClub = read.favorite
@@ -447,13 +463,20 @@ private struct FanFaceStack: View {
 
 /// A row of crest chips. Tap a chip to open that club's fan list.
 /// The chip itself is the crest; the name is the accessibility label.
+/// The My clubs crest chips. Tap a crest to open that club's fan
+/// list, the same panel as long-press "Find other fans". Uses the
+/// router, not a NavigationLink: the link form did not fire from
+/// this section.
 private struct ClubChipRow: View {
     let clubs: [Club]
+    @EnvironmentObject private var router: Router
 
     var body: some View {
         HStack(spacing: 8) {
             ForEach(clubs) { club in
-                NavigationLink(value: club) {
+                Button {
+                    router.openClub(club)
+                } label: {
                     CachedImage(url: club.crestURL)
                         .frame(width: 40, height: 40)
                         .clipShape(RoundedRectangle(cornerRadius: 10))

@@ -217,12 +217,21 @@ struct FeedService {
         try await fanFIDs(forLinkType: club.linkType)
     }
 
-    /// All FIDs holding one Link type to the registry, following
-    /// pagination until the token is empty. Deduplicated by FID.
+    /// All FIDs holding one Link type to the registry. Deduplicated
+    /// by FID. Pagination stops on the first of: the token is nil or
+    /// empty, the page is empty, or the token repeats. The node
+    /// returns a non-empty nextPageToken even on the last page, and
+    /// following it returns the same page again (verified live Dec
+    /// 1: BVB returned the same 2 messages and the same token
+    /// `W251bGwsbnVsbF0=` six pages running), so trusting the token
+    /// alone loops forever and the fan list spins forever. An empty
+    /// page means there is nothing more to read; a repeated token
+    /// means the cursor is not advancing.
     static func fanFIDs(forLinkType linkType: String) async throws -> [FID] {
         var out: [FID] = []
         var seen = Set<UInt64>()
         var token: String? = nil
+        var previousToken: String? = nil
         repeat {
             let page = try await linksByTargetFid(
                 targetFID: FansRegistry.targetFID, linkType: linkType, pageToken: token
@@ -232,8 +241,14 @@ struct FeedService {
                     out.append(fid)
                 }
             }
+            // Stop when there is nothing more: an empty page, a
+            // missing token, or a token that did not advance.
+            if page.messages.isEmpty { break }
+            previousToken = token
             token = page.nextPageToken
-        } while token != nil && !token!.isEmpty
+            if token == nil || token!.isEmpty { break }
+            if token == previousToken { break }
+        } while true
         return out
     }
 

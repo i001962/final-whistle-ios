@@ -66,6 +66,7 @@ enum FanAttestationService {
         var favorite: Club?
         var linkTypesByClub: [String: [String]] = [:]
         var token: String? = nil
+        var previousToken: String? = nil
         repeat {
             let page = try await FeedService.linksByFid(fid: fid, pageToken: token)
             for message in page.messages {
@@ -83,8 +84,16 @@ enum FanAttestationService {
                     favorite = club
                 }
             }
+            // Same pagination guard as fanFIDs: stop on an empty
+            // page, a missing token, or a token that did not
+            // advance. The node can return a non-empty token on the
+            // last page and repeat the same page if followed.
+            if page.messages.isEmpty { break }
+            previousToken = token
             token = page.nextPageToken
-        } while token != nil && !token!.isEmpty
+            if token == nil || token!.isEmpty { break }
+            if token == previousToken { break }
+        } while true
         return (clubs.sorted { $0.name < $1.name }, favorite, linkTypesByClub)
     }
 

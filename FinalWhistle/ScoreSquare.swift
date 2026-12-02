@@ -115,10 +115,11 @@ struct ScoreSquareView: View {
     @EnvironmentObject private var identity: IdentityStore
     @ObservedObject private var store = ScoreSquareStore.shared
 
-    @State private var htHome = 0
-    @State private var htAway = 0
-    @State private var ftHome = 0
-    @State private var ftAway = 0
+    /// The how-to-play sheet.
+    @State private var showHowToPlay = false
+    /// The cell the creator tapped to set a score. Set when the grid
+    /// is full; the confirmation dialog offers halftime / fulltime.
+    @State private var scoreCell: (home: Int, away: Int)? = nil
 
     private var game: ScoreSquareStore.Game { store.game(for: snapID) }
     private var myFID: UInt64? { identity.record?.fid.value }
@@ -138,12 +139,37 @@ struct ScoreSquareView: View {
             matchHeader
             grid
             statusLine
-            if canSetScore {
-                scoreEntry
-            }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
+        .sheet(isPresented: $showHowToPlay) {
+            ScoreSquareHowToPlayView(
+                match: match,
+                game: game,
+                isCreator: canSetScore,
+                onClose: { showHowToPlay = false }
+            )
+        }
+        .confirmationDialog(
+            "Set the score",
+            isPresented: Binding(
+                get: { scoreCell != nil },
+                set: { if !$0 { scoreCell = nil } }
+            ),
+            presenting: scoreCell
+        ) { cell in
+            Button("Halftime \(cell.home)-\(cell.away)") {
+                store.setHalfTime(snapID: snapID, home: cell.home, away: cell.away)
+                scoreCell = nil
+            }
+            Button("Fulltime \(cell.home)-\(cell.away)") {
+                store.setFullTime(snapID: snapID, home: cell.home, away: cell.away)
+                scoreCell = nil
+            }
+            Button("Cancel", role: .cancel) { scoreCell = nil }
+        } message: { cell in
+            Text("Tap a square to set the score. This square is \(cell.home)-\(cell.away).")
+        }
     }
 
     private var matchHeader: some View {
@@ -163,16 +189,31 @@ struct ScoreSquareView: View {
             Text(match.away.name)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Color(hex: "#f4f6ff"))
+            Spacer()
+            Button {
+                showHowToPlay = true
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color(hex: "#a6abd0"))
+            }
+            .accessibilityLabel("How to play")
+            .buttonStyle(.plain)
         }
     }
 
+    /// The grid. The score labels (0, 1, 2, 3, 4+) are hidden until
+    /// the board fills and shuffles: before that, a tap is just an
+    /// entry, and showing the scores would imply the pick chooses
+    /// your score. After the shuffle the labels appear, so each
+    /// player can see which score their square is.
     private var grid: some View {
         VStack(spacing: 4) {
             HStack(spacing: 4) {
                 Text("")
                     .frame(width: 28)
                 ForEach(ScoreSquareStore.labels, id: \.self) { label in
-                    Text(label)
+                    Text(game.shuffled ? label : "")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color(hex: "#a6abd0"))
                         .frame(width: 44)
@@ -180,7 +221,7 @@ struct ScoreSquareView: View {
             }
             ForEach(0..<5, id: \.self) { h in
                 HStack(spacing: 4) {
-                    Text(ScoreSquareStore.labels[h])
+                    Text(game.shuffled ? ScoreSquareStore.labels[h] : "")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color(hex: "#a6abd0"))
                         .frame(width: 28)
@@ -197,8 +238,18 @@ struct ScoreSquareView: View {
         let fid = game.assignment[key]
         let isWinner = isWinningCell(key: key)
         let isMine = myCells.contains(key)
+        let htBadge = game.halfTime.map { ScoreSquareStore.cellKey(home: $0.home, away: $0.away) == key } ?? false
+        let ftBadge = game.fullTime.map { ScoreSquareStore.cellKey(home: $0.home, away: $0.away) == key } ?? false
         return Button {
-            if let myFID { store.claim(snapID: snapID, cell: key, fid: myFID) }
+            if game.shuffled {
+                // Board full: the creator sets the score by tapping
+                // the square that matches it.
+                if canSetScore {
+                    scoreCell = (home, away)
+                }
+            } else if let myFID {
+                store.claim(snapID: snapID, cell: key, fid: myFID)
+            }
         } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: 8)
@@ -212,11 +263,21 @@ struct ScoreSquareView: View {
                         .frame(width: 36, height: 36)
                         .clipShape(Circle())
                 }
+                if htBadge || ftBadge {
+                    Text(htBadge && ftBadge ? "HT FT" : (htBadge ? "HT" : "FT"))
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Color(hex: "#a2e634"))
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 1)
+                        .background(Color(hex: "#050712").opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 2)
+                }
             }
             .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
-        .disabled(fid != nil || game.shuffled || myFID == nil)
+        .disabled(game.shuffled ? !canSetScore : (fid != nil || myFID == nil))
     }
 
     private func isWinningCell(key: String) -> Bool {
@@ -231,6 +292,17 @@ struct ScoreSquareView: View {
                 Text("Full! Squares shuffled.")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color(hex: "#a2e634"))
+                if canSetScore {
+                    if game.halfTime == nil {
+                        Text("Tap a square to set the halftime score.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(hex: "#a6abd0"))
+                    } else if game.fullTime == nil {
+                        Text("Halftime set. Tap a square to set the fulltime score.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(hex: "#a6abd0"))
+                    }
+                }
             } else if myFID != nil, !myCells.isEmpty {
                 Text("You're in with \(myCells.count) square\(myCells.count == 1 ? "" : "s"). \(game.claims.count)/25 claimed.")
                     .font(.system(size: 13))
@@ -253,37 +325,6 @@ struct ScoreSquareView: View {
                 Text("Fulltime \(ft.home)-\(ft.away): square \(ScoreSquareStore.cellKey(home: ft.home, away: ft.away)) wins.")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color(hex: "#f4f6ff"))
-            }
-        }
-    }
-
-    private var scoreEntry: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Halftime")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#f4f6ff"))
-                    .frame(width: 64, alignment: .leading)
-                Stepper(value: $htHome, in: 0...9) { Text("\(htHome)").font(.system(size: 14)) }
-                Text("-")
-                    .foregroundStyle(Color(hex: "#a6abd0"))
-                Stepper(value: $htAway, in: 0...9) { Text("\(htAway)").font(.system(size: 14)) }
-                Button("Set") { store.setHalfTime(snapID: snapID, home: htHome, away: htAway) }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#bd195d"))
-            }
-            HStack(spacing: 8) {
-                Text("Fulltime")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#f4f6ff"))
-                    .frame(width: 64, alignment: .leading)
-                Stepper(value: $ftHome, in: 0...9) { Text("\(ftHome)").font(.system(size: 14)) }
-                Text("-")
-                    .foregroundStyle(Color(hex: "#a6abd0"))
-                Stepper(value: $ftAway, in: 0...9) { Text("\(ftAway)").font(.system(size: 14)) }
-                Button("Set") { store.setFullTime(snapID: snapID, home: ftHome, away: ftAway) }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#bd195d"))
             }
         }
     }
@@ -357,6 +398,67 @@ struct ScoreSquareTeamPickerView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Attach", action: onAttach)
                         .disabled(home == nil || away == nil || home == away)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - How to play
+//
+// An info sheet that says the quiet part out loud: tapping a square
+// is just an entry, the shuffle decides your final square, so it is
+// luck, not skill. It also nudges the deployer to finalize the
+// halftime and fulltime scores.
+
+struct ScoreSquareHowToPlayView: View {
+    let match: ScoreSquareMatch
+    let game: ScoreSquareStore.Game
+    let isCreator: Bool
+    var onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Score Square: \(match.home.name) vs \(match.away.name)")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#f4f6ff"))
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Tap a square to enter. You can claim more than one.")
+                    Text("When all 25 squares are claimed, the pfps shuffle to random squares and the scores are revealed.")
+                    Text("Your final square is luck, not skill. The square you tapped is just your entry, the shuffle decides where you land.")
+                    Text("If the halftime score matches your square, you win. If the fulltime score matches, you win. Just brags.")
+                }
+                .font(.system(size: 15))
+                .foregroundStyle(Color(hex: "#a6abd0"))
+                if isCreator {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("You posted this game.")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color(hex: "#f4f6ff"))
+                        if game.halfTime == nil {
+                            Text("When the whistle goes at halftime, tap the square that matches the halftime score to set it.")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Color(hex: "#a6abd0"))
+                        } else if game.fullTime == nil {
+                            Text("Halftime is set. When the match ends, tap the square that matches the fulltime score to set it.")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Color(hex: "#a6abd0"))
+                        } else {
+                            Text("Both scores are set. The winners are marked on the grid.")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Color(hex: "#a6abd0"))
+                        }
+                    }
+                }
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("How to play")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Got it", action: onClose)
                 }
             }
         }

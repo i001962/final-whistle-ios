@@ -464,7 +464,7 @@ enum SnapPublishService {
     /// The Poll JSON (the bundled SnapScript source). Static content, so
     /// the same file is reused every time.
     static func pollJSON(source: String) throws -> (data: Data, filename: String) {
-        let snap = SnapJSON(id: "poll", title: "Poll", match: nil, source: source)
+        let snap = PublishedSnapJSON(id: "poll", title: "Poll", match: nil, source: source)
         let data = try JSONEncoder().encode(snap)
         return (data, "poll.json")
     }

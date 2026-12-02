@@ -1,20 +1,21 @@
 // Headless test for the randomness snap (SnapScript -> SnapVM).
 //
-// Run:  node <tsx> test-shuffle.mts [seed]
-//   tsx is at ~/workspace/snap/node_modules/.pnpm/tsx@4.21.0/node_modules/tsx/dist/cli.mjs
+// Run:  npx -y tsx test-shuffle.mts [seed] [count]
 //   (plain node cannot resolve the snap-compute package's extensionless imports).
 //
 // What it does:
 //   1. Compiles randomness.snap to bytecode.
-//   2. Runs main("get") then main("post", {seed}) in a SnapVM whose
+//   2. Runs main("get") then main("post", {seed, count}) in a SnapVM whose
 //      syscallHandler implements CRYPTO_SHA256 for real (the Farcaster
 //      emulator's handler returns null for it, so the emulator exercises
 //      the pure-SnapScript fallback path instead).
-//   3. Extracts the permutation from the rendered UI and checks it is a
-//      valid shuffle of 0..24.
-//   4. Runs the same seed a second time (fresh VM, fresh state) and checks
-//      the permutation is byte-identical (determinism).
-//   5. Runs a different seed and checks the permutation differs.
+//   3. Extracts the N uniform values from the rendered UI and checks they
+//      are all in [0, 1) and that the count is N.
+//   4. Runs the same seed + N a second time (fresh VM, fresh state) and
+//      checks the values are byte-identical (determinism).
+//   5. Runs a different seed and checks the values differ.
+//   6. Runs N=5 and checks 5 values, all in [0, 1).
+//   7. Runs count "0" and checks it falls back to the default N=25.
 //
 // Exit 0 when all checks pass, 1 otherwise.
 import { readFileSync } from "node:fs";
@@ -27,6 +28,7 @@ import {
 } from "../../../snap/pkgs/snap-compute/src/index.ts";
 
 const FIXED_SEED = process.argv[2] ?? "score-square-bha-cry-2026-12-02";
+const FIXED_N = process.argv[3] ? Number(process.argv[3]) : 25;
 const OTHER_SEED = "score-square-bha-cry-2026-12-03";
 
 const src = readFileSync("./randomness.snap", "utf8");
@@ -75,7 +77,10 @@ function makeVM() {
   });
 }
 
-async function runShuffle(seed: string): Promise<{ perm: number[]; path: string; ui: any }> {
+async function runGenerate(
+  seed: string,
+  count: string,
+): Promise<{ values: number[]; raw: string; path: string; ui: any }> {
   const vm = makeVM();
   const get = await vm.execute("main", [
     { type: "string", value: "get" },
@@ -88,7 +93,10 @@ async function runShuffle(seed: string): Promise<{ perm: number[]; path: string;
     { type: "string", value: "post" },
     {
       type: "map",
-      value: new Map([["seed", { type: "string", value: seed }]]),
+      value: new Map([
+        ["seed", { type: "string", value: seed }],
+        ["count", { type: "string", value: count }],
+      ]),
     },
     { type: "i64", value: BigInt(0) },
   ]);
@@ -96,19 +104,16 @@ async function runShuffle(seed: string): Promise<{ perm: number[]; path: string;
   if (!post.renderedUi) throw new Error("post produced no UI");
 
   const ui = post.renderedUi as any;
-  const permText = ui?.elements?.perm_text?.props?.content as string | undefined;
+  const valuesText = ui?.elements?.values_text?.props?.content as string | undefined;
   const pathText = ui?.elements?.path_text?.props?.content as string | undefined;
-  if (typeof permText !== "string" || permText.length === 0)
-    throw new Error("no permutation in rendered UI: " + JSON.stringify(ui).slice(0, 300));
-  const perm = permText.split(",").map((s) => Number(s.trim()));
-  return { perm, path: pathText ?? "", ui };
+  if (typeof valuesText !== "string" || valuesText.length === 0)
+    throw new Error("no values in rendered UI: " + JSON.stringify(ui).slice(0, 300));
+  const values = valuesText.split(",").map((s) => Number(s.trim()));
+  return { values, raw: valuesText, path: pathText ?? "", ui };
 }
 
-function isValidPermutation(perm: number[]): boolean {
-  if (perm.length !== 25) return false;
-  const sorted = [...perm].sort((a, b) => a - b);
-  for (let i = 0; i < 25; i++) if (sorted[i] !== i) return false;
-  return true;
+function allInUnitInterval(values: number[]): boolean {
+  return values.every((v) => Number.isFinite(v) && v >= 0 && v < 1);
 }
 
 let failures = 0;
@@ -117,31 +122,38 @@ function check(name: string, ok: boolean, detail = "") {
   if (!ok) failures++;
 }
 
-// 1. Fixed seed, SHA256 path (this handler implements CRYPTO_SHA256).
-const run1 = await runShuffle(FIXED_SEED);
-console.log("\nseed:", FIXED_SEED);
+// 1. Fixed seed, N values, SHA256 path (this handler implements CRYPTO_SHA256).
+const run1 = await runGenerate(FIXED_SEED, String(FIXED_N));
+console.log("\nseed:", FIXED_SEED, " N:", FIXED_N);
 console.log("path:", run1.path);
-console.log("permutation:", run1.perm.join(", "));
-check("permutation is a valid shuffle of 0..24", isValidPermutation(run1.perm));
+console.log("values:", run1.values.join(", "));
+check(`count is ${FIXED_N}`, run1.values.length === FIXED_N, `${run1.values.length} values`);
+check("all values in [0, 1)", allInUnitInterval(run1.values));
 check(
   NO_SHA256 ? "entropy path is the pure-SnapScript fallback" : "entropy path is SHA256",
   NO_SHA256 ? run1.path.includes("fallback") : run1.path.includes("SHA256"),
 );
 
-// 2. Same seed again, fresh VM -> byte-identical (determinism).
-const run2 = await runShuffle(FIXED_SEED);
-check(
-  "same seed -> byte-identical permutation",
-  run1.perm.join(",") === run2.perm.join(","),
-  run2.perm.join(", "),
-);
+// 2. Same seed + N again, fresh VM -> byte-identical (determinism).
+const run2 = await runGenerate(FIXED_SEED, String(FIXED_N));
+check("same seed + N -> byte-identical values", run1.raw === run2.raw, run2.raw.slice(0, 80));
 
-// 3. Different seed -> different permutation.
-const run3 = await runShuffle(OTHER_SEED);
+// 3. Different seed -> different values.
+const run3 = await runGenerate(OTHER_SEED, String(FIXED_N));
 console.log("\nother seed:", OTHER_SEED);
-console.log("permutation:", run3.perm.join(", "));
-check("different seed -> different permutation", run1.perm.join(",") !== run3.perm.join(","));
-check("other-seed permutation is valid", isValidPermutation(run3.perm));
+console.log("values:", run3.values.join(", "));
+check("different seed -> different values", run1.raw !== run3.raw);
+check("other-seed values all in [0, 1)", allInUnitInterval(run3.values));
+
+// 4. N=5 -> 5 values, all in [0, 1).
+const run5 = await runGenerate(FIXED_SEED, "5");
+check("N=5 -> 5 values", run5.values.length === 5, run5.values.join(", "));
+check("N=5 values all in [0, 1)", allInUnitInterval(run5.values));
+
+// 5. Count "0" -> falls back to the default N=25.
+const run0 = await runGenerate(FIXED_SEED, "0");
+check('count "0" -> default N=25', run0.values.length === 25, `${run0.values.length} values`);
+check('count "0" values all in [0, 1)', allInUnitInterval(run0.values));
 
 console.log(failures === 0 ? "\nALL CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

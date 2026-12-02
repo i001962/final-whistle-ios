@@ -1,22 +1,36 @@
-// Randomness snap for Score Square.
+// Randomness snap — uniform values in [0, 1).
 //
-// Takes a caller-supplied seed string and returns a deterministic shuffle
-// of the 25 Score Square positions (0..24). Same seed in -> same
-// permutation out, so anyone can verify the shuffle.
+// A primitive, not a game. Takes a caller-supplied seed string and a count
+// N, and returns N uniform random values in [0, 1), one per counter. Same
+// seed + same N in -> same N values out, byte-identical, so anyone can
+// verify the output.
 //
-// Entropy, primary path: SHA256(seed + ":" + counter) per shuffle step,
-// first 4 bytes -> u32, then j = u32 % remaining. This is the design the
-// task specifies.
+// Entropy, primary path: SHA256(seed + ":" + counter), first 4 bytes -> u32,
+// then u = u32 / 2^32, a value in [0, 1).
 // Entropy, fallback path: the Farcaster emulator's syscall handler does
 // not implement CRYPTO_SHA256 (it returns null), so when @sha256 returns
 // null the snap falls back to a pure-SnapScript polynomial rolling hash
-// of the same input string. Same determinism, weaker hash. The UI shows
-// which path ran.
+// over the seed, with a counter-dependent multiplier (31 + 2*counter).
+// The multiplier makes the hash a polynomial in the counter, which is
+// nonlinear: consecutive counters give unrelated hashes. A plain rolling
+// hash is linear in its input, so a counter in the message only produced
+// an arithmetic progression of nearly identical values. The multiplier
+// must stay odd, or its high powers vanish mod 2^32. Same determinism,
+// weaker hash. The UI shows which path ran.
+//
+// The snap does NOT shuffle, pick, or range. The calling snap decides how
+// to use the values. Example (Score Square shuffle, Fisher-Yates):
+//   for i from len-1 down to 1:
+//     j = floor(u[i] * (i + 1))
+//     swap(a[i], a[j])
+// With u in [0, 1), j is uniform in [0, i].
 //
 // Seed commitment: the caller commits the seed when the board is created,
-// before anyone claims squares. The shuffle is derived from that seed
-// when the board fills. Because the seed is fixed before claims exist,
-// the caller cannot grind it after seeing who claimed what.
+// before anyone claims squares. The values are derived from that seed when
+// the board fills. Because the seed is fixed before claims exist, the caller
+// cannot grind it after seeing who claimed what. The caller is at the center
+// of how random it is, and the commitment is what makes that fair instead
+// of exploitable.
 
 fn char_code(c: string) -> i64 {
   let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:."
@@ -27,16 +41,30 @@ fn char_code(c: string) -> i64 {
   return idx
 }
 
-fn fallback_hash(s: string) -> i64 {
+fn fallback_hash(seed: string, counter: i64) -> i64 {
   var h: i64 = 0
   var i: i64 = 0
-  var n = @str_len(s)
+  var n = @str_len(seed)
+  // The multiplier depends on the counter and is always odd
+  // (31 + 2*counter). The hash is then a polynomial in that multiplier,
+  // which is nonlinear in the counter: consecutive counters give
+  // unrelated hashes instead of an arithmetic progression. The multiplier
+  // must be odd — an even multiplier's high powers vanish mod 2^32 and
+  // the early characters stop mattering. h * m stays below 2^63
+  // (h < 2^32, m <= 231 for counter <= 100), so i64 never wraps negative.
+  let m = 31 + 2 * counter
   while i < n {
-    let ch = @str_slice(s, i, i + 1)
+    let ch = @str_slice(seed, i, i + 1)
     let code = char_code(ch)
-    h = (h * 31 + code) % 4294967296
+    h = (h * m + code) % 4294967296
     i = i + 1
   }
+  // Multiplicative finalizer (glibc LCG multiplier). The rolling hash is
+  // linear in each character, so two seeds differing only in the LAST
+  // character give hashes differing by 1; the finalizer turns that
+  // difference of 1 into a large one. The product stays below 2^63
+  // (h < 2^32, constant < 2^31), so i64 never wraps negative.
+  h = (h * 1103515245) % 4294967296
   return h
 }
 
@@ -49,35 +77,23 @@ fn rand_u32(seed: string, counter: i64, use_sha: bool) -> i64 {
       return r
     }
   }
-  return fallback_hash(msg)
+  return fallback_hash(seed, counter)
 }
 
-fn shuffle(seed: string, use_sha: bool) -> array {
-  var remaining = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
-  var out = []
-  var counter: i64 = 0
-  while @array_len(remaining) > 0 {
-    let r = rand_u32(seed, counter, use_sha)
-    let j = r % @array_len(remaining)
-    out = @array_push(out, remaining[j])
-    var next = []
-    var k: i64 = 0
-    while k < @array_len(remaining) {
-      if k != j {
-        next = @array_push(next, remaining[k])
-      }
-      k = k + 1
-    }
-    remaining = next
-    counter = counter + 1
-  }
-  return out
+fn rand_unit(seed: string, counter: i64, use_sha: bool) -> f64 {
+  let r = rand_u32(seed, counter, use_sha)
+  return to_f64(r) / 4294967296.0
 }
 
 export fn main(action: string, inputs: map, button_index: i64) {
   let default_seed = "score-square-bha-cry-2026-12-02"
   var seed = @state_get("seed") ?? default_seed
-  var perm_text = @state_get("perm_text") ?? ""
+  var count: i64 = 25
+  let saved_count = @state_get("count")
+  if saved_count != null {
+    count = to_i64(saved_count)
+  }
+  var values_text = @state_get("values_text") ?? ""
   var path_text = @state_get("path_text") ?? ""
 
   if action == "post" {
@@ -90,21 +106,32 @@ export fn main(action: string, inputs: map, button_index: i64) {
     }
     @state_set("seed", seed)
 
+    let input_count = inputs["count"]
+    if input_count != null {
+      count = to_i64(input_count)
+    }
+    if count < 1 {
+      count = 25
+    }
+    if count > 100 {
+      count = 100
+    }
+    @state_set("count", count)
+
     let probe = @sha256("probe")
     var use_sha = probe != null
 
-    let perm = shuffle(seed, use_sha)
     var s = ""
     var i: i64 = 0
-    while i < @array_len(perm) {
+    while i < count {
       if i > 0 {
         s = s + ", "
       }
-      s = s + to_str(perm[i])
+      s = s + to_str(rand_unit(seed, i, use_sha))
       i = i + 1
     }
-    perm_text = s
-    @state_set("perm_text", perm_text)
+    values_text = s
+    @state_set("values_text", values_text)
     if use_sha {
       path_text = "entropy: SHA256 (host implements CRYPTO_SHA256)"
     } else {
@@ -113,9 +140,9 @@ export fn main(action: string, inputs: map, button_index: i64) {
     @state_set("path_text", path_text)
   }
 
-  var children = ["title", "seed_input", "shuffle_btn"]
-  if perm_text != "" {
-    children = ["title", "seed_input", "shuffle_btn", "perm_label", "perm_text", "path_text"]
+  var children = ["title", "seed_input", "count_input", "generate_btn"]
+  if values_text != "" {
+    children = ["title", "seed_input", "count_input", "generate_btn", "values_label", "values_text", "path_text"]
   }
 
   @render({
@@ -128,7 +155,7 @@ export fn main(action: string, inputs: map, button_index: i64) {
       },
       "title": {
         "type": "text",
-        "props": { "content": "Randomness Snap — Score Square shuffle", "size": "md", "weight": "bold" }
+        "props": { "content": "Randomness Snap — uniform values in [0, 1)", "size": "md", "weight": "bold" }
       },
       "seed_input": {
         "type": "input",
@@ -140,18 +167,28 @@ export fn main(action: string, inputs: map, button_index: i64) {
           "defaultValue": seed
         }
       },
-      "shuffle_btn": {
+      "count_input": {
+        "type": "input",
+        "props": {
+          "name": "count",
+          "type": "number",
+          "label": "Count N (values to generate)",
+          "placeholder": "25",
+          "defaultValue": to_str(count)
+        }
+      },
+      "generate_btn": {
         "type": "button",
-        "props": { "label": "Shuffle" },
+        "props": { "label": "Generate" },
         "on": { "press": { "action": "submit", "params": { "target": "http://localhost:4446/" } } }
       },
-      "perm_label": {
+      "values_label": {
         "type": "text",
-        "props": { "content": "Shuffled positions (0-24):", "size": "sm", "weight": "bold" }
+        "props": { "content": "Uniform values in [0, 1):", "size": "sm", "weight": "bold" }
       },
-      "perm_text": {
+      "values_text": {
         "type": "text",
-        "props": { "content": perm_text, "size": "sm" }
+        "props": { "content": values_text, "size": "sm" }
       },
       "path_text": {
         "type": "text",

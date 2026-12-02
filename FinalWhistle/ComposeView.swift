@@ -232,13 +232,18 @@ struct ComposeView: View {
 
     /// Attach Score Square for a match: the snap URL carries the
     /// home and away team codes as query params, and the feed renders
-    /// the grid for that match.
+    /// the grid for that match. The creator's FID rides along too, so
+    /// only the creator sees the score entry.
     private func attachScoreSquare(home: Club, away: Club) {
         var components = URLComponents(url: SnapDefinition.scoreSquareURL, resolvingAgainstBaseURL: false)!
-        components.queryItems = [
+        var items = [
             URLQueryItem(name: "home", value: home.code),
             URLQueryItem(name: "away", value: away.code),
         ]
+        if let fid = identity.record?.fid.value {
+            items.append(URLQueryItem(name: "creator", value: String(fid)))
+        }
+        components.queryItems = items
         linkField = components.url?.absoluteString ?? SnapDefinition.scoreSquareURL.absoluteString
         showScoreSquarePicker = false
         showSnapPicker = false

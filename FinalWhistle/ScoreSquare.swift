@@ -17,6 +17,11 @@ import SwiftUI
 struct ScoreSquareMatch {
     let home: Club
     let away: Club
+    /// The FID that posted the snap. Only the creator sees the score
+    /// entry; everyone else just plays. Nil for snaps posted before
+    /// the creator was recorded, in which case the entry shows to
+    /// everyone (the old behaviour).
+    let creatorFID: UInt64?
 
     var title: String { "\(home.code) vs \(away.code)" }
 
@@ -26,7 +31,8 @@ struct ScoreSquareMatch {
         let awayCode = items.first { $0.name == "away" }?.value ?? "CHE"
         let home = ClubRegistry.club(forCode: homeCode) ?? ClubRegistry.all[0]
         let away = ClubRegistry.club(forCode: awayCode) ?? ClubRegistry.all[1]
-        return ScoreSquareMatch(home: home, away: away)
+        let creator = items.first { $0.name == "creator" }?.value.flatMap { UInt64($0) }
+        return ScoreSquareMatch(home: home, away: away, creatorFID: creator)
     }
 }
 
@@ -61,13 +67,15 @@ final class ScoreSquareStore: ObservableObject {
         games[snapID] ?? Game()
     }
 
-    /// Claim a square for a FID. One square per player. When the 25th
-    /// square is claimed, the pfps shuffle to random squares.
+    /// Claim a square for a FID. A player can claim more than one
+    /// square; that is how the board fills before kickoff. When the
+    /// 25th square is claimed, the pfps shuffle to random squares.
+    /// A player ends up with exactly as many squares as they claimed,
+    /// just on random cells.
     func claim(snapID: String, cell: String, fid: UInt64) {
         var g = game(for: snapID)
         guard !g.shuffled else { return }
         guard g.claims[cell] == nil else { return }
-        guard !g.claims.values.contains(fid) else { return }
         g.claims[cell] = fid
         if g.claims.count == 25 {
             let fids = g.claims.values.shuffled()
@@ -114,9 +122,15 @@ struct ScoreSquareView: View {
 
     private var game: ScoreSquareStore.Game { store.game(for: snapID) }
     private var myFID: UInt64? { identity.record?.fid.value }
-    private var myCell: String? {
-        guard let fid = myFID else { return nil }
-        return game.assignment.first { $0.value == fid }?.key
+    /// Only the snap creator sets the scores. If the snap predates
+    /// the creator being recorded, the entry shows to everyone.
+    private var canSetScore: Bool {
+        guard let creator = match.creatorFID else { return true }
+        return myFID == creator
+    }
+    private var myCells: Set<String> {
+        guard let fid = myFID else { return [] }
+        return Set(game.assignment.filter { $0.value == fid }.map { $0.key })
     }
 
     var body: some View {
@@ -124,7 +138,9 @@ struct ScoreSquareView: View {
             matchHeader
             grid
             statusLine
-            scoreEntry
+            if canSetScore {
+                scoreEntry
+            }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
@@ -180,7 +196,7 @@ struct ScoreSquareView: View {
         let key = "\(home)-\(away)"
         let fid = game.assignment[key]
         let isWinner = isWinningCell(key: key)
-        let isMine = myCell == key
+        let isMine = myCells.contains(key)
         return Button {
             if let myFID { store.claim(snapID: snapID, cell: key, fid: myFID) }
         } label: {
@@ -200,7 +216,7 @@ struct ScoreSquareView: View {
             .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
-        .disabled(fid != nil || game.shuffled || myFID == nil || myCell != nil)
+        .disabled(fid != nil || game.shuffled || myFID == nil)
     }
 
     private func isWinningCell(key: String) -> Bool {
@@ -215,8 +231,8 @@ struct ScoreSquareView: View {
                 Text("Full! Squares shuffled.")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color(hex: "#a2e634"))
-            } else if myFID != nil, myCell != nil {
-                Text("You're in. \(game.claims.count)/25 claimed.")
+            } else if myFID != nil, !myCells.isEmpty {
+                Text("You're in with \(myCells.count) square\(myCells.count == 1 ? "" : "s"). \(game.claims.count)/25 claimed.")
                     .font(.system(size: 13))
                     .foregroundStyle(Color(hex: "#a6abd0"))
             } else if myFID == nil {

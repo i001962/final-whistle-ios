@@ -85,6 +85,9 @@ struct FansView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
         }
+        .navigationDestination(for: Club.self) { club in
+            FanListView(club: club, directory: directory)
+        }
         .refreshable { await loadMyClubs() }
         .background(Color.fwBackground)
         .sheet(isPresented: $showingPicker) {
@@ -195,9 +198,6 @@ struct FansView: View {
                     directory: directory
                 )
             }
-        }
-        .navigationDestination(for: Club.self) { club in
-            FanListView(club: club, directory: directory)
         }
     }
 

@@ -292,3 +292,57 @@ private struct ScoreSquarePfp: View {
         }
     }
 }
+
+// MARK: - Composer team picker
+//
+// Shown from the bolt menu when Score Square is picked. The composer
+// chooses a home and an away team (crests from the club registry,
+// the same logos as the EPL sticker pack); the snap URL carries them
+// as ?home=ARS&away=CHE.
+
+struct ScoreSquareTeamPickerView: View {
+    @Binding var home: Club?
+    @Binding var away: Club?
+    var onAttach: () -> Void
+    var onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Home team", selection: $home) {
+                    ForEach(ClubRegistry.all) { club in
+                        HStack(spacing: 8) {
+                            CachedImage(url: club.crestURL)
+                                .frame(width: 24, height: 24)
+                                .clipShape(Circle())
+                            Text(club.name)
+                        }
+                        .tag(club as Club?)
+                    }
+                }
+                Picker("Away team", selection: $away) {
+                    ForEach(ClubRegistry.all) { club in
+                        HStack(spacing: 8) {
+                            CachedImage(url: club.crestURL)
+                                .frame(width: 24, height: 24)
+                                .clipShape(Circle())
+                            Text(club.name)
+                        }
+                        .tag(club as Club?)
+                    }
+                }
+            }
+            .navigationTitle("Score Square")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Attach", action: onAttach)
+                        .disabled(home == nil || away == nil || home == away)
+                }
+            }
+        }
+    }
+}

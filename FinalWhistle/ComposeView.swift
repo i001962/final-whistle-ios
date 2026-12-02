@@ -60,6 +60,12 @@ struct ComposeView: View {
     /// embed; the feed renders it as an interactive snap card, not
     /// a link preview. Only the FIP's example snaps are offered.
     @State private var showSnapPicker = false
+    /// The Score Square team picker. Score Square needs a home and an
+    /// away team before it can attach; the picker sets them, and the
+    /// snap URL carries them as ?home=ARS&away=CHE.
+    @State private var showScoreSquarePicker = false
+    @State private var scoreSquareHome: Club? = nil
+    @State private var scoreSquareAway: Club? = nil
 
     /// A photo attached to this post. Picking a photo uploads it to
     /// Castrater and stores the returned public URL; the URL travels
@@ -204,7 +210,16 @@ struct ComposeView: View {
     /// Nil for any other link.
     private var attachedSnapTitle: String? {
         guard !trimmedLink.isEmpty else { return nil }
-        return SnapExamples.all.first { $0.definition.url.absoluteString == trimmedLink }?.definition.title
+        if let match = SnapExamples.all.first(where: { $0.definition.url.absoluteString == trimmedLink }) {
+            return match.definition.title
+        }
+        // Score Square carries its match in the URL query
+        // (?home=ARS&away=CHE), so it never exactly matches the
+        // bundled base URL; match the prefix instead.
+        if trimmedLink.hasPrefix(SnapDefinition.scoreSquareURL.absoluteString) {
+            return "Score Square"
+        }
+        return nil
     }
 
     /// Attach an example snap: its URL goes into the link field, so
@@ -212,6 +227,20 @@ struct ComposeView: View {
     /// interactive snap card.
     private func attachSnap(_ snap: SnapDefinition) {
         linkField = snap.url.absoluteString
+        showSnapPicker = false
+    }
+
+    /// Attach Score Square for a match: the snap URL carries the
+    /// home and away team codes as query params, and the feed renders
+    /// the grid for that match.
+    private func attachScoreSquare(home: Club, away: Club) {
+        var components = URLComponents(url: SnapDefinition.scoreSquareURL, resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "home", value: home.code),
+            URLQueryItem(name: "away", value: away.code),
+        ]
+        linkField = components.url?.absoluteString ?? SnapDefinition.scoreSquareURL.absoluteString
+        showScoreSquarePicker = false
         showSnapPicker = false
     }
 
@@ -552,11 +581,31 @@ struct ComposeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Add a snap", isPresented: $showSnapPicker, titleVisibility: .visible) {
                 ForEach(SnapExamples.all, id: \.definition.id) { example in
-                    Button(example.definition.title) { attachSnap(example.definition) }
+                    Button(example.definition.title) {
+                        if example.definition.id == "score-square" {
+                            scoreSquareHome = nil
+                            scoreSquareAway = nil
+                            showScoreSquarePicker = true
+                        } else {
+                            attachSnap(example.definition)
+                        }
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Example snaps from the Snap Compute FIP. The snap runs on your device; votes are stored locally for now.")
+            }
+            .sheet(isPresented: $showScoreSquarePicker) {
+                ScoreSquareTeamPickerView(
+                    home: $scoreSquareHome,
+                    away: $scoreSquareAway,
+                    onAttach: {
+                        if let home = scoreSquareHome, let away = scoreSquareAway {
+                            attachScoreSquare(home: home, away: away)
+                        }
+                    },
+                    onCancel: { showScoreSquarePicker = false }
+                )
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -265,9 +265,17 @@ struct FansView: View {
             favoriteClub = nil
             return
         }
+        // Clear the prior account's clubs immediately, before the
+        // slow linksByFid scan returns, so a profile switch never
+        // shows the old account's clubs while the new account's
+        // load is in flight. The loading spinner shows instead.
+        myClubs = []
+        favoriteClub = nil
         loadingMyClubs = true
         defer { loadingMyClubs = false }
         if let read = try? await FanAttestationService.myClubsAndFavorite(fid: fid) {
+            // Only apply if the account hasn't changed while loading.
+            guard identity.record?.fid == fid else { return }
             myClubs = read.clubs
             favoriteClub = read.favorite
         }

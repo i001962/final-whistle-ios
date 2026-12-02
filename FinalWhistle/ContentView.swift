@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -522,6 +523,7 @@ private struct AccountsView: View {
 private struct ProfileEditView: View {
     @EnvironmentObject private var identity: IdentityStore
     @State private var pfpURLField = ""
+    @State private var pickedPhoto: PhotosPickerItem?
     @State private var photoBusy = false
     @State private var photoStatus: String?
     @State private var displayNameField = ""
@@ -553,6 +555,10 @@ private struct ProfileEditView: View {
                 HStack {
                     Button("Use URL") { Task { await setPFPFromURL() } }
                         .disabled(photoBusy || pfpURLField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                        Text("Choose from device")
+                    }
+                    .disabled(photoBusy)
                     if photoBusy {
                         ProgressView()
                     }
@@ -591,6 +597,35 @@ private struct ProfileEditView: View {
             if displayNameField.isEmpty {
                 displayNameField = identity.profile?.displayName ?? ""
             }
+        }
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            pickedPhoto = nil
+            Task { await uploadPickedPhoto(item) }
+        }
+    }
+
+    /// Pick a photo from the device, upload it to Castrater as this
+    /// FID's profile picture, and save the public URL as the pfp.
+    /// Same storage as the composer photo flow; uploadPFP signs the
+    /// binding message with this FID's signer key, so the URL is
+    /// stable per FID and content hash.
+    private func uploadPickedPhoto(_ item: PhotosPickerItem) async {
+        photoBusy = true
+        photoStatus = nil
+        defer { photoBusy = false }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data),
+                  let jpeg = ProfilePhotoService.preparedJPEG(from: image) else {
+                photoStatus = "That photo could not be read."
+                return
+            }
+            let url = try await identity.uploadPFP(jpeg: jpeg)
+            _ = try await identity.setPFP(url: url)
+            pfpURLField = ""
+        } catch {
+            photoStatus = "Could not set the photo: \(error.localizedDescription)"
         }
     }
 

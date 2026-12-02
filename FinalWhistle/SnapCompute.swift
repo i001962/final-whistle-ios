@@ -104,6 +104,7 @@ struct SnapDefinition: Identifiable, Hashable {
     var response: SnapResponse?
 
     static let pollURL = URL(string: "https://final-whistle.app/snaps/poll")!
+    static let scoreSquareURL = URL(string: "https://final-whistle.app/snaps/score-square")!
 
     // Identity is the id: two definitions with the same id are the
     // same snap. The conformance is manual because the response is
@@ -1142,6 +1143,18 @@ enum SnapFetcher {
         let def: SnapDefinition?
         if url.absoluteString == SnapDefinition.pollURL.absoluteString {
             def = SnapExamples.poll
+        } else if url.absoluteString.hasPrefix(SnapDefinition.scoreSquareURL.absoluteString) {
+            // Score Square: the match travels in the URL query
+            // (?home=ARS&away=CHE). The grid is native SwiftUI
+            // (ScoreSquareView); the subset interpreter has no grid
+            // element and no random shuffle yet.
+            def = SnapDefinition(
+                id: "score-square",
+                url: url,
+                title: "Score Square",
+                source: nil,
+                response: nil
+            )
         } else {
             def = await fetchRemote(url: url)
         }
@@ -1218,10 +1231,23 @@ enum SnapExamples {
     }
     """
 
+    /// Score Square: a 5x5 grid for one match. The match travels in
+    /// the snap URL as ?home=ARS&away=CHE. The grid is a native
+    /// SwiftUI view (ScoreSquareView); the subset interpreter has no
+    /// grid element and no random shuffle yet. State is local in v1.
+    static let scoreSquare = SnapDefinition(
+        id: "score-square",
+        url: SnapDefinition.scoreSquareURL,
+        title: "Score Square",
+        source: nil,
+        response: nil
+    )
+
     /// All examples the composer can offer. `runnable` is false for the
     /// continuous ones (they need a tick loop, not in v1).
     static let all: [(definition: SnapDefinition, runnable: Bool)] = [
         (poll, true),
+        (scoreSquare, true),
     ]
 }
 
@@ -1257,7 +1283,9 @@ struct SnapCardView: View {
             .padding(.top, 10)
             .padding(.bottom, 4)
 
-            if isLoading {
+            if definition.id == "score-square" {
+                ScoreSquareView(snapID: definition.url.absoluteString, match: ScoreSquareMatch.from(url: definition.url))
+            } else if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 60)
             } else if let error {
@@ -1288,6 +1316,11 @@ struct SnapCardView: View {
     }
 
     private func load() async {
+        // Score Square is a native view, not SnapScript; nothing to run.
+        if definition.id == "score-square" {
+            isLoading = false
+            return
+        }
         if let source = definition.source {
             await run(source: source, action: "get", buttonIndex: 0)
         } else if let ui = definition.response?.ui, let s = SnapRenderSpec(json: ui) {

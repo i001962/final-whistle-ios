@@ -1,0 +1,294 @@
+import SwiftUI
+
+// MARK: - Score Square
+//
+// A 5x5 grid: home score 0, 1, 2, 3, 4+ down one side, away score
+// 0, 1, 2, 3, 4+ across the other. 25 squares, one per player.
+// Tap a square to claim it. When the grid is full, the pfps shuffle
+// to random squares and are revealed. Halftime and fulltime scores
+// each have a winning square. No tokens, no money, just brags.
+//
+// v1: state is local to the device (like the Poll snap). Shared state
+// lands with the FIP. Scores are entered manually. The match (home /
+// away) is set by the composer when the snap is sent; it travels in
+// the snap URL as ?home=ARS&away=CHE, and later in the Castrater
+// match JSON the embed points at.
+
+struct ScoreSquareMatch {
+    let home: Club
+    let away: Club
+
+    var title: String { "\(home.code) vs \(away.code)" }
+
+    static func from(url: URL) -> ScoreSquareMatch {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let homeCode = items.first { $0.name == "home" }?.value ?? "ARS"
+        let awayCode = items.first { $0.name == "away" }?.value ?? "CHE"
+        let home = ClubRegistry.club(forCode: homeCode) ?? ClubRegistry.all[0]
+        let away = ClubRegistry.club(forCode: awayCode) ?? ClubRegistry.all[1]
+        return ScoreSquareMatch(home: home, away: away)
+    }
+}
+
+/// One Score Square game, keyed by snap id. Local only in v1.
+@MainActor
+final class ScoreSquareStore: ObservableObject {
+    static let shared = ScoreSquareStore()
+
+    struct Game {
+        var claims: [String: UInt64] = [:]
+        var assignment: [String: UInt64] = [:]
+        var shuffled = false
+        var halfTime: (home: Int, away: Int)? = nil
+        var fullTime: (home: Int, away: Int)? = nil
+    }
+
+    @Published private(set) var games: [String: Game] = [:]
+
+    static let labels = ["0", "1", "2", "3", "4+"]
+
+    static var cellKeys: [String] {
+        var keys: [String] = []
+        for h in 0..<5 { for a in 0..<5 { keys.append("\(h)-\(a)") } }
+        return keys
+    }
+
+    static func cellKey(home: Int, away: Int) -> String {
+        "\(min(home, 4))-\(min(away, 4))"
+    }
+
+    func game(for snapID: String) -> Game {
+        games[snapID] ?? Game()
+    }
+
+    /// Claim a square for a FID. One square per player. When the 25th
+    /// square is claimed, the pfps shuffle to random squares.
+    func claim(snapID: String, cell: String, fid: UInt64) {
+        var g = game(for: snapID)
+        guard !g.shuffled else { return }
+        guard g.claims[cell] == nil else { return }
+        guard !g.claims.values.contains(fid) else { return }
+        g.claims[cell] = fid
+        if g.claims.count == 25 {
+            let fids = g.claims.values.shuffled()
+            var a: [String: UInt64] = [:]
+            for (idx, key) in Self.cellKeys.enumerated() { a[key] = fids[idx] }
+            g.assignment = a
+            g.shuffled = true
+        } else {
+            g.assignment = g.claims
+        }
+        games[snapID] = g
+    }
+
+    func setHalfTime(snapID: String, home: Int, away: Int) {
+        var g = game(for: snapID)
+        g.halfTime = (home, away)
+        games[snapID] = g
+    }
+
+    func setFullTime(snapID: String, home: Int, away: Int) {
+        var g = game(for: snapID)
+        g.fullTime = (home, away)
+        games[snapID] = g
+    }
+
+    func winnerFID(for game: Game, score: (home: Int, away: Int)?) -> UInt64? {
+        guard let score, game.shuffled else { return nil }
+        return game.assignment[Self.cellKey(home: score.home, away: score.away)]
+    }
+}
+
+/// The Score Square card: match header, 5x5 grid, status, score entry.
+struct ScoreSquareView: View {
+    let snapID: String
+    let match: ScoreSquareMatch
+
+    @EnvironmentObject private var identity: IdentityStore
+    @ObservedObject private var store = ScoreSquareStore.shared
+
+    @State private var htHome = 0
+    @State private var htAway = 0
+    @State private var ftHome = 0
+    @State private var ftAway = 0
+
+    private var game: ScoreSquareStore.Game { store.game(for: snapID) }
+    private var myFID: UInt64? { identity.record?.fid.value }
+    private var myCell: String? {
+        guard let fid = myFID else { return nil }
+        return game.assignment.first { $0.value == fid }?.key
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            matchHeader
+            grid
+            statusLine
+            scoreEntry
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+    }
+
+    private var matchHeader: some View {
+        HStack(spacing: 8) {
+            CachedImage(url: match.home.crestURL)
+                .frame(width: 28, height: 28)
+                .clipShape(Circle())
+            Text(match.home.name)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color(hex: "#f4f6ff"))
+            Text("vs")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(hex: "#a6abd0"))
+            CachedImage(url: match.away.crestURL)
+                .frame(width: 28, height: 28)
+                .clipShape(Circle())
+            Text(match.away.name)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color(hex: "#f4f6ff"))
+        }
+    }
+
+    private var grid: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Text("")
+                    .frame(width: 28)
+                ForEach(ScoreSquareStore.labels, id: \.self) { label in
+                    Text(label)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#a6abd0"))
+                        .frame(width: 44)
+                }
+            }
+            ForEach(0..<5, id: \.self) { h in
+                HStack(spacing: 4) {
+                    Text(ScoreSquareStore.labels[h])
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#a6abd0"))
+                        .frame(width: 28)
+                    ForEach(0..<5, id: \.self) { a in
+                        cell(home: h, away: a)
+                    }
+                }
+            }
+        }
+    }
+
+    private func cell(home: Int, away: Int) -> some View {
+        let key = "\(home)-\(away)"
+        let fid = game.assignment[key]
+        let isWinner = isWinningCell(key: key)
+        let isMine = myCell == key
+        return Button {
+            if let myFID { store.claim(snapID: snapID, cell: key, fid: myFID) }
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isWinner ? Color(hex: "#a2e634").opacity(0.25) : Color(hex: "#262c52"))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(isWinner ? Color(hex: "#a2e634") : (isMine ? Color(hex: "#bd195d") : Color(hex: "#262c52")), lineWidth: isWinner || isMine ? 2 : 1)
+                    )
+                if let fid {
+                    ScoreSquarePfp(fid: fid)
+                        .frame(width: 36, height: 36)
+                        .clipShape(Circle())
+                }
+            }
+            .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .disabled(fid != nil || game.shuffled || myFID == nil || myCell != nil)
+    }
+
+    private func isWinningCell(key: String) -> Bool {
+        if let ht = game.halfTime, ScoreSquareStore.cellKey(home: ht.home, away: ht.away) == key { return true }
+        if let ft = game.fullTime, ScoreSquareStore.cellKey(home: ft.home, away: ft.away) == key { return true }
+        return false
+    }
+
+    private var statusLine: some View {
+        Group {
+            if game.shuffled {
+                Text("Full! Squares shuffled.")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#a2e634"))
+            } else if myFID != nil, myCell != nil {
+                Text("You're in. \(game.claims.count)/25 claimed.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(hex: "#a6abd0"))
+            } else if myFID == nil {
+                Text("Sign in to claim a square. \(game.claims.count)/25 claimed.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(hex: "#a6abd0"))
+            } else {
+                Text("Tap a square to claim it. \(game.claims.count)/25 claimed.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(hex: "#a6abd0"))
+            }
+            if let ht = game.halfTime, store.winnerFID(for: game, score: ht) != nil {
+                Text("Halftime \(ht.home)-\(ht.away): square \(ScoreSquareStore.cellKey(home: ht.home, away: ht.away)) wins.")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#f4f6ff"))
+            }
+            if let ft = game.fullTime, store.winnerFID(for: game, score: ft) != nil {
+                Text("Fulltime \(ft.home)-\(ft.away): square \(ScoreSquareStore.cellKey(home: ft.home, away: ft.away)) wins.")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#f4f6ff"))
+            }
+        }
+    }
+
+    private var scoreEntry: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Halftime")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#f4f6ff"))
+                    .frame(width: 64, alignment: .leading)
+                Stepper(value: $htHome, in: 0...9) { Text("\(htHome)").font(.system(size: 14)) }
+                Text("-")
+                    .foregroundStyle(Color(hex: "#a6abd0"))
+                Stepper(value: $htAway, in: 0...9) { Text("\(htAway)").font(.system(size: 14)) }
+                Button("Set") { store.setHalfTime(snapID: snapID, home: htHome, away: htAway) }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#bd195d"))
+            }
+            HStack(spacing: 8) {
+                Text("Fulltime")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#f4f6ff"))
+                    .frame(width: 64, alignment: .leading)
+                Stepper(value: $ftHome, in: 0...9) { Text("\(ftHome)").font(.system(size: 14)) }
+                Text("-")
+                    .foregroundStyle(Color(hex: "#a6abd0"))
+                Stepper(value: $ftAway, in: 0...9) { Text("\(ftAway)").font(.system(size: 14)) }
+                Button("Set") { store.setFullTime(snapID: snapID, home: ftHome, away: ftAway) }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#bd195d"))
+            }
+        }
+    }
+}
+
+/// A claimer's pfp in a grid cell. Loads the user for the FID and
+/// shows their pfp; falls back to a plain circle while loading.
+private struct ScoreSquarePfp: View {
+    let fid: UInt64
+    @State private var user: UserResponse.User?
+
+    var body: some View {
+        Group {
+            if let url = user?.pfpURL {
+                CachedImage(url: url)
+            } else {
+                Color.fwPanelSoft
+            }
+        }
+        .task(id: fid) {
+            if let u = try? await FeedService.user(fid: FID(fid)) { user = u }
+        }
+    }
+}

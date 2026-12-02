@@ -246,15 +246,28 @@ struct ScoreSquareView: View {
         }
     }
 
-    /// The grid. The score labels (0, 1, 2, 3, 4+) are hidden until
-    /// the board fills and shuffles: before that, a tap is just an
-    /// entry, and showing the scores would imply the pick chooses
-    /// your score. After the shuffle the labels appear, so each
-    /// player can see which score their square is.
+    /// The grid. Rows are the home score, columns the away score. The
+    /// home crest sits at the top of the row labels and the away crest
+    /// above the column labels, so each axis is named by its team.
+    /// The score labels (0, 1, 2, 3, 4+) are hidden until the board
+    /// fills and shuffles: before that, a tap is just an entry, and
+    /// showing the scores would imply the pick chooses your score.
+    /// After the shuffle the labels appear, so each player can see
+    /// which score their square is.
     private var grid: some View {
         VStack(spacing: 4) {
             HStack(spacing: 4) {
-                Text("")
+                Color.clear
+                    .frame(width: 28)
+                CachedImage(url: match.away.crestURL)
+                    .frame(width: 20, height: 20)
+                    .clipShape(Circle())
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            HStack(spacing: 4) {
+                CachedImage(url: match.home.crestURL)
+                    .frame(width: 20, height: 20)
+                    .clipShape(Circle())
                     .frame(width: 28)
                 ForEach(ScoreSquareStore.labels, id: \.self) { label in
                     Text(game.shuffled ? label : "")

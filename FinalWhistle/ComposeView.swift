@@ -69,10 +69,6 @@ struct ComposeView: View {
     /// The publish error to show, if the upload failed. The snap still
     /// attaches (match in the link) so posting is never blocked.
     @State private var snapPublishError: String? = nil
-    /// The snap wallet address to fund, when the publish failed because
-    /// the wallet is empty. Shown on its own line, monospace and
-    /// copyable, so the long address never wraps with a hyphen.
-    @State private var snapWalletAddress: String? = nil
     /// Title of the snap attached via the publish flow. A Castrater URL
     /// does not say which snap it is, so the title is remembered here
     /// instead of derived from the link.
@@ -260,11 +256,10 @@ struct ComposeView: View {
         }
         snapPublishing = true
         snapPublishError = nil
-        snapWalletAddress = nil
         Task {
             do {
                 let (data, filename) = try SnapPublishService.pollJSON(source: source)
-                let url = try await SnapPublishService.uploadSnapJSON(data: data, filename: filename)
+                let url = try await identity.uploadSnapJSON(data: data, filename: filename)
                 await MainActor.run {
                     Self.cachedPollURL = url.absoluteString
                     linkField = url.absoluteString
@@ -274,13 +269,7 @@ struct ComposeView: View {
                 }
             } catch {
                 await MainActor.run {
-                    if case let SnapPublishService.PublishError.walletEmpty(address) = error {
-                        snapPublishError = "The snap wallet is empty. Send a little USDC on Base to the address below and try again."
-                        snapWalletAddress = address
-                    } else {
-                        snapPublishError = error.localizedDescription
-                        snapWalletAddress = nil
-                    }
+                    snapPublishError = error.localizedDescription
                     linkField = snap.url.absoluteString
                     attachedSnapTitleOverride = nil
                     snapPublishing = false
@@ -293,8 +282,8 @@ struct ComposeView: View {
     /// Attach Score Square for a match. The match JSON is published
     /// to Castrater first and the embed points at that public URL, so
     /// the snap is a real file, not a match spoofed in the link. If the
-    /// publish fails (empty snap wallet is the common cause), the snap
-    /// still attaches with the match in the link and the error is shown.
+    /// publish fails, the snap still attaches with the match in the link
+    /// and the error is shown.
     private func attachScoreSquare(home: Club, away: Club) {
         let creator = identity.record?.fid.value
         // Fallback link (match in the query) if the publish fails.
@@ -310,11 +299,10 @@ struct ComposeView: View {
         let fallbackURL = components.url?.absoluteString ?? SnapDefinition.scoreSquareURL.absoluteString
         snapPublishing = true
         snapPublishError = nil
-        snapWalletAddress = nil
         Task {
             do {
                 let (data, filename) = try SnapPublishService.scoreSquareJSON(home: home, away: away, creator: creator)
-                let url = try await SnapPublishService.uploadSnapJSON(data: data, filename: filename)
+                let url = try await identity.uploadSnapJSON(data: data, filename: filename)
                 await MainActor.run {
                     linkField = url.absoluteString
                     attachedSnapTitleOverride = "Score Square"
@@ -324,13 +312,7 @@ struct ComposeView: View {
                 }
             } catch {
                 await MainActor.run {
-                    if case let SnapPublishService.PublishError.walletEmpty(address) = error {
-                        snapPublishError = "The snap wallet is empty. Send a little USDC on Base to the address below and try again."
-                        snapWalletAddress = address
-                    } else {
-                        snapPublishError = error.localizedDescription
-                        snapWalletAddress = nil
-                    }
+                    snapPublishError = error.localizedDescription
                     linkField = fallbackURL
                     attachedSnapTitleOverride = "Score Square"
                     snapPublishing = false
@@ -598,22 +580,6 @@ struct ComposeView: View {
                     Text(snapPublishError)
                         .font(.footnote)
                         .foregroundStyle(.red)
-                }
-                if let snapWalletAddress, !trimmedLink.isEmpty {
-                    HStack(spacing: 8) {
-                        Text(snapWalletAddress)
-                            .font(.system(.footnote, design: .monospaced))
-                            .foregroundStyle(Color.fwText)
-                            .textSelection(.enabled)
-                        Button {
-                            UIPasteboard.general.string = snapWalletAddress
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.footnote)
-                                .foregroundStyle(Color.fwAccentSoft)
-                        }
-                        .accessibilityLabel("Copy snap wallet address")
-                    }
                 }
 
                 if showStickerTray {

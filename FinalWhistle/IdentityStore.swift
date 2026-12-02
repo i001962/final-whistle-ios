@@ -853,6 +853,25 @@ final class IdentityStore: ObservableObject {
         )
     }
 
+    /// Upload a snap JSON to Castrater Storage and return its public URL.
+    /// Same service-account pattern as `uploadImage`: the space API key
+    /// identifies the app and the FID's signer signature authorizes the
+    /// upload for this FID. No payment.
+    func uploadSnapJSON(data: Data, filename: String) async throws -> URL {
+        guard let fid = record?.fid else { throw IdentityError.notSignedIn }
+        let seed = try signerSeed()
+        let sha256Hex = Data(SHA256.hash(data: data)).hexString
+        let signer = try Ed25519Signer(seed: seed)
+        let signature = try signer.sign(
+            SnapPublishService.signatureMessage(fid: fid.value, sha256Hex: sha256Hex)
+        )
+        return try await SnapPublishService.uploadJSON(
+            data: data, filename: filename, fid: fid.value,
+            signerPublicKeyHex: signer.publicKey.hexString,
+            sha256Hex: sha256Hex, signatureHex: signature.hexString
+        )
+    }
+
     enum IdentityError: Error, LocalizedError {
         case badSeed
         case badCustody

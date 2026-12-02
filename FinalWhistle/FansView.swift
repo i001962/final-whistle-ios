@@ -186,9 +186,18 @@ struct FansView: View {
         }
     }
 
+    /// The club list, followed clubs first, then the rest, each
+    /// group alphabetical. ClubRegistry.all is already alphabetical,
+    /// so partitioning it keeps both groups in order.
+    private var sortedClubs: [Club] {
+        let followed = ClubRegistry.all.filter { myClubs.contains($0) }
+        let rest = ClubRegistry.all.filter { !myClubs.contains($0) }
+        return followed + rest
+    }
+
     private var clubListSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(ClubRegistry.all) { club in
+            ForEach(sortedClubs) { club in
                 ClubRow(
                     club: club,
                     isSelected: myClubs.contains(club),

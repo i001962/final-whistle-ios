@@ -165,6 +165,25 @@ struct StickerFragment {
         return nil
     }
 
+    /// The `#e=` compact binding key in an image URL's fragment, or
+    /// nil when there is none. The key is 8 lowercase hex digits,
+    /// the FNV-1a of the lowercase `pack:sticker` the image is bound
+    /// to (see StickerStore.bindingKey). A malformed value simply
+    /// never matches a computed key, so it is returned as-is and
+    /// compared, not validated here.
+    static func bindingKey(_ url: URL) -> String? {
+        guard let fragment = url.fragment, !fragment.isEmpty else { return nil }
+        for part in fragment.split(separator: "&") {
+            guard let eq = part.firstIndex(of: "=") else { continue }
+            let key = String(part[part.startIndex..<eq])
+            if key == "e" {
+                let value = String(part[part.index(after: eq)...])
+                return value.isEmpty ? nil : value.lowercased()
+            }
+        }
+        return nil
+    }
+
     /// The image URL without its fragment: the canonical address of
     /// the picture, what the host actually serves and what the local
     /// image cache keys on. A fragment-marked URL and its bare form
@@ -283,12 +302,40 @@ final class StickerStore: ObservableObject {
         return nil
     }
 
+    /// 32-bit FNV-1a over the ASCII bytes of a string: offset basis
+    /// 2166136261, prime 16777619, wrapping multiply. The Vibeshift
+    /// compact binding key hashes the lowercase `pack:sticker` this
+    /// way; the input charset is ASCII, so UTF-8 bytes are the ASCII
+    /// bytes.
+    static func fnv1a32(_ string: String) -> UInt32 {
+        var hash: UInt32 = 2166136261
+        for byte in string.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 16777619
+        }
+        return hash
+    }
+
+    /// The compact binding key for a sticker: 8 lowercase hex digits,
+    /// zero-padded, the FNV-1a of the lowercase `pack:sticker`. A
+    /// reader that never installed the pack can still bind an image
+    /// carrying `#e=<key>` to its shortcode.
+    static func bindingKey(packID: String, stickerID: String) -> String {
+        String(format: "%08x", fnv1a32("\(packID.lowercased()):\(stickerID.lowercased())"))
+    }
+
     /// The image URLs for the inline emoji shortcodes in a piece of
     /// text, in order, deduplicated. The text is the single source of
     /// truth: a sticker is attached exactly when its shortcode is in
     /// the text, so deleting the emoji from the editor (backspace)
     /// un-attaches it, and there is no second list to keep in sync.
     /// The caller caps the count to the embed budget.
+    /// Each URL carries a `#e=<key>` compact binding fragment (11
+    /// bytes), so a reader that never installed the pack can still
+    /// bind the image to its shortcode. When appending the fragment
+    /// would push the full URL over 256 UTF-8 bytes, that sticker
+    /// falls back to its bare URL. Repeated shortcodes reuse one
+    /// embed, keyed on the bare URL before the fragment is added.
     func stickerURLs(forShortcodesIn text: String) -> [String] {
         guard let regex = try? NSRegularExpression(pattern: #":([a-z0-9_][a-z0-9_-]{0,31}):([a-z0-9_][a-z0-9_-]{0,31}):"#) else { return [] }
         let nsText = text as NSString
@@ -302,7 +349,12 @@ final class StickerStore: ObservableObject {
             let urlString = url.absoluteString
             guard !seen.contains(urlString) else { continue }
             seen.insert(urlString)
-            out.append(urlString)
+            let key = Self.bindingKey(packID: packID, stickerID: emojiID)
+            // A manifest URL has no fragment of its own; if one
+            // ever did, the binding joins it as another field
+            // rather than a second `#`.
+            let marked = urlString.contains("#") ? urlString + "&e=" + key : urlString + "#e=" + key
+            out.append(marked.utf8.count <= 256 ? marked : urlString)
         }
         return out
     }

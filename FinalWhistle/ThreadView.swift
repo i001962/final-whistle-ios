@@ -76,7 +76,14 @@ struct ThreadView: View {
                                 .foregroundStyle(Color.fwMuted)
                                 .padding(.top, 4)
                         }
-                        ForEach(replies) { reply in
+                        // Sticker-only replies compact into a reaction
+                        // strip under the parent; the rest stay as
+                        // normal threaded replies.
+                        let stickerReplies = replies.filter(\.isStickerOnlyReply)
+                        if !stickerReplies.isEmpty {
+                            StickerReactionStrip(replies: stickerReplies)
+                        }
+                        ForEach(replies.filter { !$0.isStickerOnlyReply }) { reply in
                             ThreadNodeView(
                                 cast: reply,
                                 onReply: { replyingTo = $0 },
@@ -179,6 +186,39 @@ struct ThreadView: View {
     }
 }
 
+/// Sticker-only replies compacted into a horizontal strip beneath
+/// their parent, like a reaction strip. Each sticker shows the
+/// replying author's avatar as a badge; tapping one opens that
+/// reply's own thread, where the full reply and its actions are.
+/// This is presentation only: the replies remain ordinary casts,
+/// and their hashes are unchanged.
+struct StickerReactionStrip: View {
+    let replies: [Cast]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(replies) { reply in
+                    ForEach(reply.stickerOnlyReplyStickers, id: \.url) { sticker in
+                        NavigationLink(value: reply) {
+                            ZStack(alignment: .bottomTrailing) {
+                                StickerView(url: sticker.url, maxSize: 44)
+                                CachedImage(url: reply.author.pfpURL)
+                                    .frame(width: 16, height: 16)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(Color.fwBackground, lineWidth: 1))
+                            }
+                            .accessibilityLabel("\(sticker.label) from \(reply.author.displayTitle)")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
 /// One node of the reply tree: the cast itself, then all of its children
 /// recursively, each level indented 16pt with a vertical guide line, so
 /// a reply reads as belonging to the cast above it. Tapping any cast
@@ -208,25 +248,35 @@ struct ThreadNodeView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    let children = cast.directReplies ?? []
+                    let children = (cast.directReplies ?? []).filter { !moderation.isBlocked($0.author.fid) }
                     if !children.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(children) { child in
-                                ThreadNodeView(
-                                    cast: child,
-                                    onReply: onReply,
-                                    onQuote: onQuote,
-                                    onOpenQuote: onOpenQuote,
-                                    onReacted: onReacted
-                                )
-                            }
+                        // Sticker-only children compact into a
+                        // reaction strip under this node; the rest
+                        // stay as nested threaded replies.
+                        let stickerChildren = children.filter(\.isStickerOnlyReply)
+                        if !stickerChildren.isEmpty {
+                            StickerReactionStrip(replies: stickerChildren)
                         }
-                        .padding(.leading, 16)
-                        .overlay(alignment: .leading) {
-                            Color.fwLine
-                                .frame(width: 1)
-                                .padding(.leading, 8)
-                                .padding(.vertical, 6)
+                        let regularChildren = children.filter { !$0.isStickerOnlyReply }
+                        if !regularChildren.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(regularChildren) { child in
+                                    ThreadNodeView(
+                                        cast: child,
+                                        onReply: onReply,
+                                        onQuote: onQuote,
+                                        onOpenQuote: onOpenQuote,
+                                        onReacted: onReacted
+                                    )
+                                }
+                            }
+                            .padding(.leading, 16)
+                            .overlay(alignment: .leading) {
+                                Color.fwLine
+                                    .frame(width: 1)
+                                    .padding(.leading, 8)
+                                    .padding(.vertical, 6)
+                            }
                         }
                     }
                 }

@@ -17,12 +17,14 @@ enum CastTextSegment: Hashable {
     case channel(name: String)
     case link(url: URL, display: String)
     /// An inline emoji: `:packid:emojiconid:` in the text whose image
-    /// is one of this cast's embeds. Client-side only (no protocol
-    /// change): the shortcode resolves to its image by a
-    /// `#sticker=v1` fragment on the embed, by the sticker catalog,
-    /// or by positional pairing when there is one image per code.
-    /// It only renders inline when the resolved URL is actually
-    /// attached to this cast. Otherwise it stays literal text.
+    /// is one of this cast's embeds, or a Markdown image notation
+    /// `![alt](url)` whose image renders inline. Client-side only
+    /// (no protocol change): the shortcode resolves to its image by
+    /// an `#e=` compact key, a `#sticker=v1` fragment on the embed,
+    /// by the sticker catalog, or by positional pairing when there
+    /// is one image per code. It only renders inline when the
+    /// resolved URL is actually attached to this cast. Otherwise it
+    /// stays literal text.
     case emoji(url: URL, alt: String)
 }
 
@@ -35,23 +37,50 @@ extension Cast {
     /// embed actually attached to the cast. Each entry is the
     /// shortcode's range in the raw text plus the resolved image URL.
     /// A shortcode with no matching embed is literal text, not emoji.
-    /// Resolution, in order: a `#sticker=v1` fragment on an embed
-    /// naming this pack and id; the sticker catalog resolving the
-    /// shortcode to an embed URL; and, when the pack is not installed
-    /// and no fragment names it, positional pairing — the codes pair
-    /// with the sticker images in order when there is one image per
-    /// code. A shortcode whose pack IS installed but whose image is
-    /// not attached stays literal text; it is not positionally
-    /// paired with some other picture.
+    /// Resolution, in order: an `#e=` compact key on an embed, the
+    /// FNV-1a of the shortcode's lowercase `pack:sticker`; a
+    /// `#sticker=v1` fragment on an embed naming this pack and id;
+    /// the sticker catalog resolving the shortcode to an embed URL;
+    /// and, when the pack is not installed and no fragment names it,
+    /// positional pairing — the codes pair with the sticker images
+    /// in order when there is one image per code. A shortcode whose
+    /// pack IS installed but whose image is not attached stays
+    /// literal text; it is not positionally paired with some other
+    /// picture.
     var inlineEmojiMatches: [(range: Range<String.Index>, url: URL)] {
-        Self.resolveInlineEmoji(in: text, embeds: imageEmbedURLs)
+        // A shortcode inside a rendering Markdown image notation's
+        // alt label belongs to the notation, not to the text: the
+        // segment pipeline consumes the notation first, so the
+        // shortcode never renders on its own. Dropping it here keeps
+        // the consumed list and the strip from double-counting it,
+        // and keeps the strip's back-to-front removal from cutting
+        // overlapping ranges.
+        let notationRanges = markdownImageMatches.map(\.range)
+        return Self.resolveInlineEmoji(in: text, embeds: imageEmbedURLs).filter { match in
+            !notationRanges.contains { $0.contains(match.range.lowerBound) }
+        }
+    }
+
+    /// The shortcodes that resolve by an explicit binding only: an
+    /// `#e=` key, a `#sticker=v1` fragment, or the sticker catalog.
+    /// Positional pairing is excluded — order alone is not evidence
+    /// an image is a sticker, so it must not qualify a reply for the
+    /// sticker-only reaction strip.
+    var explicitInlineEmojiMatches: [(range: Range<String.Index>, url: URL)] {
+        let notationRanges = markdownImageMatches.map(\.range)
+        return Self.resolveInlineEmoji(in: text, embeds: imageEmbedURLs, allowPositional: false).filter { match in
+            !notationRanges.contains { $0.contains(match.range.lowerBound) }
+        }
     }
 
     /// Resolve `:packid:emojiconid:` shortcodes in a piece of text
     /// against this cast's image embeds. Shared by
     /// `inlineEmojiMatches` (the full text) and `emojify` (a
     /// plain-text piece). Returns the matches in text order.
-    private static func resolveInlineEmoji(in text: String, embeds: [URL]) -> [(range: Range<String.Index>, url: URL)] {
+    /// `allowPositional` keeps the positional fallback; pass false
+    /// for matches that must be explicit (fragment, `#e=` key, or
+    /// catalog), with no inference from embed order.
+    private static func resolveInlineEmoji(in text: String, embeds: [URL], allowPositional: Bool = true) -> [(range: Range<String.Index>, url: URL)] {
         guard let regex = try? NSRegularExpression(pattern: shortcodePattern),
               !embeds.isEmpty
         else { return [] }
@@ -72,10 +101,31 @@ extension Cast {
             codes.append(Code(packID: String(text[packRange]), stickerID: String(text[stickerRange]), range: fullRange))
         }
         guard !codes.isEmpty else { return [] }
+        // Compact binding keys, precomputed: a key that names more
+        // than one distinct shortcode in the text is ambiguous and
+        // is ignored, so a hash collision (or a reused key) never
+        // binds the wrong sticker.
+        var keyCodes: [String: Set<String>] = [:]
+        for code in codes {
+            let key = StickerStore.bindingKey(packID: code.packID, stickerID: code.stickerID)
+            keyCodes[key, default: []].insert("\(code.packID.lowercased()):\(code.stickerID.lowercased())")
+        }
         var out: [(range: Range<String.Index>, url: URL)] = []
         var claimedEmbeds = Set<URL>()
         var unmatched: [Code] = []
         for code in codes {
+            // Compact binding: an embed whose `#e=` key is the
+            // FNV-1a of this shortcode's lowercase `pack:sticker`.
+            // First, before the `#sticker=v1` fragment, so an
+            // explicit key wins regardless of embed order. Works
+            // even when the pack is not installed.
+            let myKey = StickerStore.bindingKey(packID: code.packID, stickerID: code.stickerID)
+            if keyCodes[myKey]?.count == 1,
+               let embed = embeds.first(where: { StickerFragment.bindingKey($0) == myKey && !claimedEmbeds.contains($0) }) {
+                out.append((range: code.range, url: embed))
+                claimedEmbeds.insert(embed)
+                continue
+            }
             // Fragment: an embed whose `#sticker=v1` names this pack
             // and id. Works even when the pack is not installed.
             if let embed = embeds.first(where: { embed in
@@ -112,8 +162,9 @@ extension Cast {
         }
         // Positional: the codes that could not be resolved pair with
         // the embeds nobody claimed, in order, when there is one
-        // image per code.
-        if !unmatched.isEmpty {
+        // image per code. Skipped when only explicit matches count:
+        // order alone is not evidence an image is a sticker.
+        if allowPositional && !unmatched.isEmpty {
             let freeEmbeds = embeds.filter { !claimedEmbeds.contains($0) }
             if freeEmbeds.count == unmatched.count {
                 for (code, embed) in zip(unmatched, freeEmbeds) {
@@ -124,11 +175,70 @@ extension Cast {
         return out.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
-    /// The embed URLs consumed by inline emoji in this cast. The
-    /// embeds view skips these so a matched image is not also shown
-    /// as a block below the text.
+    /// The Markdown image notations `![alt](url)` in this cast's
+    /// text that render inline as stickers. Each entry is the
+    /// notation's range in the raw text, the image URL (the embed's
+    /// URL when the notation's URL names an embed, so the consumed
+    /// list lines up with the cast's embeds), and the alt label —
+    /// "Sticker" when the notation's alt is empty.
+    var markdownImageMatches: [(range: Range<String.Index>, url: URL, alt: String)] {
+        Self.resolveMarkdownImages(in: text, embeds: imageEmbedURLs)
+    }
+
+    /// The Markdown image notations `![alt](url)` in a piece of text
+    /// that render inline as stickers, in order. A notation renders
+    /// when its URL is a public HTTPS WebP/PNG/GIF image. At most 4
+    /// distinct URLs render per string; a repeated URL renders once,
+    /// at its first occurrence. Backslash-escaped notation and
+    /// notation with an unsupported URL are not returned — they stay
+    /// literal text. The returned URL is the matching embed's URL
+    /// when the notation's URL names an embed (compared with the
+    /// fragment stripped), so the consumed list lines up with the
+    /// cast's embeds; otherwise it is the notation's own URL, and
+    /// the image still renders as a fallback.
+    private static func resolveMarkdownImages(in text: String, embeds: [URL]) -> [(range: Range<String.Index>, url: URL, alt: String)] {
+        guard let regex = try? NSRegularExpression(pattern: #"!\[([^\]\n]{0,200})\]\(([^)\s]+)\)"#) else { return [] }
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        var out: [(range: Range<String.Index>, url: URL, alt: String)] = []
+        var seenURLs = Set<URL>()
+        for match in matches {
+            guard match.numberOfRanges == 3,
+                  let fullRange = Range(match.range, in: text),
+                  let altRange = Range(match.range(at: 1), in: text),
+                  let urlRange = Range(match.range(at: 2), in: text)
+            else { continue }
+            // Backslash-escaped: an odd run of backslashes
+            // immediately before the `!` means the notation is
+            // literal text, not an image.
+            let backslashes = text[..<fullRange.lowerBound].reversed().prefix(while: { $0 == "\\" }).count
+            if backslashes % 2 == 1 { continue }
+            let raw = String(text[urlRange])
+            guard let url = URL(string: raw),
+                  url.scheme?.lowercased() == "https",
+                  ["webp", "png", "gif"].contains(url.pathExtension.lowercased())
+            else { continue }
+            // A repeated URL renders once, at its first occurrence;
+            // at most 4 distinct URLs render. Compared with the
+            // fragment stripped: the same picture with a different
+            // binding fragment is still the same picture.
+            let bare = StickerFragment.strippingFragment(url)
+            if seenURLs.contains(bare) { continue }
+            if seenURLs.count >= 4 { continue }
+            seenURLs.insert(bare)
+            let alt = String(text[altRange])
+            let embedURL = embeds.first(where: { StickerFragment.strippingFragment($0) == bare }) ?? url
+            out.append((range: fullRange, url: embedURL, alt: alt.isEmpty ? "Sticker" : alt))
+        }
+        return out
+    }
+
+    /// The embed URLs consumed by inline emoji in this cast, plus
+    /// the URLs of inline Markdown images. The embeds view skips
+    /// these so a matched image is not also shown as a block below
+    /// the text.
     var consumedInlineEmojiURLs: [URL] {
-        inlineEmojiMatches.map(\.url)
+        inlineEmojiMatches.map(\.url) + markdownImageMatches.map(\.url)
     }
 
     /// True when the text is nothing but 1–3 inline emoji shortcodes
@@ -149,6 +259,79 @@ extension Cast {
             remainder = remainder.replacingCharacters(in: match.range, with: "")
         }
         return remainder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// True when this cast is a sticker-only reply: its text is
+    /// nothing but sticker shortcodes (explicitly bound) and/or
+    /// Markdown image notation (plus whitespace), or empty, and
+    /// every image embed is a known sticker or an explicit notation
+    /// target. Such replies compact into a reaction strip under
+    /// their parent. A reply with other text, quotes, videos, link
+    /// embeds, unknown images, or children stays a normal reply.
+    /// This is presentation only; the reply remains an ordinary cast.
+    var isStickerOnlyReply: Bool {
+        guard (directReplies ?? []).isEmpty,
+              quotedCasts.isEmpty,
+              videoEmbedURLs.isEmpty,
+              linkEmbedURLs.isEmpty
+        else { return false }
+        let explicit = explicitInlineEmojiMatches
+        let notations = markdownImageMatches
+        // The text must be only stickers and whitespace.
+        var remainder = text
+        let ranges = (explicit.map(\.range) + notations.map(\.range))
+            .sorted { $0.lowerBound > $1.lowerBound }
+        for range in ranges {
+            remainder = remainder.replacingCharacters(in: range, with: "")
+        }
+        guard remainder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        // At least one sticker: a resolved shortcode, a notation,
+        // or (for an empty-text reply) a sticker embed.
+        guard !explicit.isEmpty || !notations.isEmpty || !imageEmbedURLs.isEmpty else { return false }
+        // Every image embed is a known sticker, an explicitly
+        // bound image, or an explicit notation target.
+        let notationURLs = Set(notations.map { StickerFragment.strippingFragment($0.url) })
+        for embed in imageEmbedURLs {
+            if StickerStore.shared.isSticker(embed) { continue }
+            if StickerFragment.bindingKey(embed) != nil { continue }
+            if notationURLs.contains(StickerFragment.strippingFragment(embed)) { continue }
+            return false
+        }
+        return true
+    }
+
+    /// The sticker images a sticker-only reply carries, in order,
+    /// with a label for each. Empty when this is not a
+    /// sticker-only reply. Shortcodes and notations in text order,
+    /// deduplicated by image; an empty-text reply contributes its
+    /// sticker embeds.
+    var stickerOnlyReplyStickers: [(url: URL, label: String)] {
+        guard isStickerOnlyReply else { return [] }
+        var out: [(url: URL, label: String)] = []
+        var seen = Set<URL>()
+        func add(_ url: URL, _ label: String) {
+            let bare = StickerFragment.strippingFragment(url)
+            guard !seen.contains(bare) else { return }
+            seen.insert(bare)
+            out.append((url: url, label: label))
+        }
+        var items: [(range: Range<String.Index>, url: URL, label: String)] = []
+        for match in explicitInlineEmojiMatches {
+            items.append((range: match.range, url: match.url, label: String(text[match.range])))
+        }
+        for match in markdownImageMatches {
+            items.append((range: match.range, url: match.url, label: match.alt))
+        }
+        for item in items.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            add(item.url, item.label)
+        }
+        if out.isEmpty {
+            for embed in imageEmbedURLs
+            where StickerStore.shared.isSticker(embed) || StickerFragment.bindingKey(embed) != nil {
+                add(embed, "Sticker")
+            }
+        }
+        return out
     }
 }
 
@@ -210,6 +393,9 @@ extension Cast {
         }
         return pieces.flatMap { piece -> [CastTextSegment] in
             guard case .text(let string) = piece else { return [piece] }
+            return Self.markdownImage(string, embeds: imageEmbedURLs)
+        }.flatMap { piece -> [CastTextSegment] in
+            guard case .text(let string) = piece else { return [piece] }
             return Self.markdownLinkify(string)
         }.flatMap { piece -> [CastTextSegment] in
             guard case .text(let string) = piece else { return [piece] }
@@ -218,6 +404,33 @@ extension Cast {
             guard case .text(let string) = piece else { return [piece] }
             return Self.emojify(string, embeds: imageEmbedURLs)
         }
+    }
+
+    /// Split a plain-text piece on Markdown image notation
+    /// `![alt](url)`. A notation becomes an emoji segment when its
+    /// URL is a public HTTPS WebP/PNG/GIF image (see
+    /// `resolveMarkdownImages`); anything else stays literal text.
+    /// Runs before markdownLinkify, so the `!` prefix is consumed
+    /// first and the inner `[label](url)` is not also linkified.
+    /// The emoji segment's alt is the original notation, so a failed
+    /// image and a copied cast both show the notation, not a bare
+    /// label.
+    private static func markdownImage(_ text: String, embeds: [URL]) -> [CastTextSegment] {
+        let matches = resolveMarkdownImages(in: text, embeds: embeds)
+        guard !matches.isEmpty else { return [.text(text)] }
+        var out: [CastTextSegment] = []
+        var cursor = text.startIndex
+        for (range, url, _) in matches {
+            if range.lowerBound > cursor {
+                out.append(.text(String(text[cursor..<range.lowerBound])))
+            }
+            out.append(.emoji(url: url, alt: String(text[range])))
+            cursor = range.upperBound
+        }
+        if cursor < text.endIndex {
+            out.append(.text(String(text[cursor..<text.endIndex])))
+        }
+        return out.isEmpty ? [.text(text)] : out
     }
 
     /// Split a plain-text piece on Markdown links `[label](url)`.
@@ -243,6 +456,15 @@ extension Cast {
                   let labelRange = Range(match.range(at: 1), in: text),
                   let urlRange = Range(match.range(at: 2), in: text)
             else { continue }
+            // A `[label](url)` immediately preceded by `!` is image
+            // notation, not a link. The markdownImage pass already
+            // consumed the valid ones; the rest (unsupported URL,
+            // escaped, repeated, over the cap) stay literal text
+            // instead of linkifying here.
+            if fullRange.lowerBound > text.startIndex,
+               text[text.index(before: fullRange.lowerBound)] == "!" {
+                continue
+            }
             if fullRange.lowerBound > cursor {
                 out.append(.text(String(text[cursor..<fullRange.lowerBound])))
             }
@@ -264,8 +486,8 @@ extension Cast {
 
     /// Split a plain-text piece on `:packid:emojiconid:` shortcodes.
     /// A shortcode becomes an emoji segment only when it resolves to
-    /// an image embed actually attached to this cast — by fragment,
-    /// by catalog URL, or by positional pairing (see
+    /// an image embed actually attached to this cast — by `#e=` key,
+    /// by fragment, by catalog URL, or by positional pairing (see
     /// `resolveInlineEmoji`). Anything else stays literal text.
     private static func emojify(_ text: String, embeds: [URL]) -> [CastTextSegment] {
         let resolved = resolveInlineEmoji(in: text, embeds: embeds)

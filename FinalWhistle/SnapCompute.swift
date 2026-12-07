@@ -7,9 +7,9 @@
 //
 // What this file implements (v1, finite mode only):
 // - SnapResponse decoding (version / theme / compute / ui).
-// - A minimal SnapScript interpreter for the FIP's finite example snaps
-//   (the Poll snap). It runs the snap's `main` in-process, with an
-//   in-memory shared-state store, and produces a render spec.
+// - A minimal SnapScript interpreter for finite SnapScript snaps.
+//   It runs the snap's `main` in-process, with an in-memory
+//   shared-state store, and produces a render spec.
 // - A native SwiftUI renderer for the render spec's element types
 //   (stack, text, bar_chart, toggle_group, button).
 // - SnapCardView: the feed card that fetches a snap URL and runs it.
@@ -18,7 +18,7 @@
 // - SnapVM bytecode execution. A fetched snap that carries only
 //   `compute.bytecode` (base64url) renders its static `ui` when one is
 //   present, and otherwise reports that bytecode is not supported.
-//   The bundled examples ship as SnapScript source, which the
+//   A fetched snap may carry SnapScript source, which the
 //   interpreter runs directly. A compiler to bytecode is a separate
 //   piece of work.
 // - Continuous execution (tick loop, sessions, checkpoints), bundle
@@ -28,8 +28,8 @@
 // The emulator: I could not find a standalone Snap Compute emulator in
 // the FIP or a related PR. The FIP is a specification; the only pinned
 // reference implementation it names is Berkeley SoftFloat, for
-// floating-point arithmetic, not a SnapVM. The example snaps below are
-// taken from the FIP itself (Poll, Section 4.6; Platformer/Asteroids,
+// floating-point arithmetic, not a SnapVM. The interpreter follows
+// the FIP's own examples (Poll, Section 4.6; Platformer/Asteroids,
 // Appendix 13, are continuous and not yet run).
 
 import Foundation
@@ -107,7 +107,6 @@ struct SnapDefinition: Identifiable, Hashable {
     /// parsing the match out of the URL.
     var scoreSquareMatch: ScoreSquareMatch? = nil
 
-    static let pollURL = URL(string: "https://final-whistle.app/snaps/poll")!
     static let scoreSquareURL = URL(string: "https://final-whistle.app/snaps/score-square")!
 
     // Identity is the id: two definitions with the same id are the
@@ -1145,9 +1144,7 @@ enum SnapFetcher {
     static func fetch(url: URL) async -> SnapDefinition? {
         if let c = cached(url) { return c }
         let def: SnapDefinition?
-        if url.absoluteString == SnapDefinition.pollURL.absoluteString {
-            def = SnapExamples.poll
-        } else if url.absoluteString.hasPrefix(SnapDefinition.scoreSquareURL.absoluteString) {
+        if url.absoluteString.hasPrefix(SnapDefinition.scoreSquareURL.absoluteString) {
             // Score Square: the match travels in the URL query
             // (?home=ARS&away=CHE). The grid is native SwiftUI
             // (ScoreSquareView); the subset interpreter has no grid
@@ -1175,8 +1172,8 @@ enum SnapFetcher {
         // A snap serves JSON. HTML (a normal web page) is not a snap.
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if ct.contains("text/html") { return nil }
-        // Our own published snap JSON (Castrater): a Score Square match
-        // or a Poll source. This is how snaps composed in the app now
+        // Our own published snap JSON (Castrater): a Score Square match.
+        // This is how snaps composed in the app now
         // travel; the old query-param / bundled forms still work. The
         // format is the standard Snap JSON v1 (docs/snap-json-format.md);
         // decoding also accepts the v0 shape (`id`, no `version`).
@@ -1187,9 +1184,6 @@ enum SnapFetcher {
                 let match = ScoreSquareMatch(home: home, away: away, creatorFID: m.creator)
                 return SnapDefinition(id: "score-square", url: url, title: "Score Square", source: nil, response: nil, scoreSquareMatch: match)
             }
-            if snap.type == "poll", let source = snap.source {
-                return SnapDefinition(id: "poll", url: url, title: "Poll", source: source, response: nil)
-            }
         }
         guard let decoded = try? JSONDecoder().decode(SnapResponse.self, from: data),
               decoded.isSnap else { return nil }
@@ -1199,58 +1193,10 @@ enum SnapFetcher {
 
 // MARK: - Example snaps (from the FIP)
 
-/// The FIP's own example snaps. The Poll snap (Section 4.6) is the
-/// finite-mode reference; the Platformer/Asteroids examples (Appendix
-/// 13) are continuous and are listed here so the composer can offer
-/// them, but they do not run in v1 (no tick loop yet).
+/// Example snaps the composer can offer. Score Square is the only
+/// one for now; add more later by appending to `all` (a scripted
+/// snap is a SnapDefinition with `source`).
 enum SnapExamples {
-    static let poll = SnapDefinition(
-        id: "poll",
-        url: SnapDefinition.pollURL,
-        title: "Poll: Favorite color?",
-        source: pollSource,
-        response: nil
-    )
-
-    static let pollSource = """
-    export fn main(action: str, inputs: map, button_index: i64) {
-      if action == "post" {
-        let choice = inputs["choice"]
-        @shared_set("vote", choice)
-        @emit_cast("I voted " + choice + " in the poll!")
-      }
-      let all_votes = @shared_get_all("vote")
-      var counts = {}
-      for fid in @map_keys(all_votes) {
-        let v = all_votes[fid]
-        counts[v] = (counts[v] ?? 0) + 1
-      }
-      let total = @shared_count("vote")
-      let my_vote = @shared_get_by_fid("vote", @self_fid())
-      @render({
-        root: "main",
-        elements: {
-          main: { type: "stack", props: { gap: 8, padding: 16 }, children: ["title", "chart", "picker", "vote_btn"] },
-          title: { type: "text", props: { value: "Poll: Favorite color? (" + to_str(total) + " votes)" } },
-          chart: { type: "bar_chart", props: {
-            data: [
-              { label: "red", value: (counts["red"] ?? 0) },
-              { label: "blue", value: (counts["blue"] ?? 0) },
-              { label: "green", value: (counts["green"] ?? 0) }
-            ],
-            max_value: 10
-          } },
-          picker: { type: "toggle_group", props: {
-            name: "choice",
-            options: ["red", "blue", "green"],
-            selected: my_vote
-          } },
-          vote_btn: { type: "button", props: { label: "Vote", value: "submit" } }
-        }
-      })
-    }
-    """
-
     /// Score Square: a 5x5 grid for one match. The match travels in
     /// the snap URL as ?home=ARS&away=CHE. The grid is a native
     /// SwiftUI view (ScoreSquareView); the subset interpreter has no
@@ -1263,10 +1209,9 @@ enum SnapExamples {
         response: nil
     )
 
-    /// All examples the composer can offer. `runnable` is false for the
-    /// continuous ones (they need a tick loop, not in v1).
+    /// All examples the composer can offer. `runnable` is false for
+    /// continuous snaps (they need a tick loop, not in v1).
     static let all: [(definition: SnapDefinition, runnable: Bool)] = [
-        (poll, true),
         (scoreSquare, true),
     ]
 }
@@ -1508,7 +1453,7 @@ struct SnapCardView: View {
     private func onButton(_ el: SnapRenderSpec.Element) async {
         guard let source = definition.source else { return }
         // A button press is a "post" action; the snap writes state and
-        // re-renders. Button index is 0 for the single-button Poll snap.
+        // re-renders. Button index is 0 for single-button snaps.
         await run(source: source, action: "post", buttonIndex: 0)
         await refresh()
     }

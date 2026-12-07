@@ -15,10 +15,10 @@ Every snap JSON has these fields:
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `version` | number | yes | Format version. Currently `1`. |
-| `type` | string | yes | The snap kind, e.g. `score-square`, `poll`. |
+| `type` | string | yes | The snap kind, e.g. `score-square`. |
 | `title` | string | yes | Human-readable name, shown by the client. |
 | `match` | object | only for `score-square` | The Score Square match. |
-| `source` | string | only for `poll` | The snap's SnapScript source. |
+| `source` | string | only for scripted snaps | The snap's SnapScript source. |
 
 A client reads `version` and `type` first. If `version` is newer than
 what it supports, or `type` is unknown, it does not render the snap.
@@ -54,19 +54,6 @@ that does not know a code shows the code itself.
 
 State (claims, shuffle, scores, winners) is per-client for now. A
 shared-state version will use the snap's URL as the state key.
-
-## `poll`
-
-A finite poll. The `source` is SnapScript (see the Snap Compute FIP).
-
-```json
-{
-  "version": 1,
-  "type": "poll",
-  "title": "Poll",
-  "source": "fn main(action, inputs, button) { ... }"
-}
-```
 
 ## Compatibility
 

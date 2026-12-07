@@ -24,7 +24,8 @@ import Foundation
 
 /// The JSON we publish for a snap, in the standard Snap JSON v1 format
 /// (see docs/snap-json-format.md). One file per snap instance. Score
-/// Square carries the match; the Poll carries its SnapScript source.
+/// Square carries the match. Scripted snaps carry their SnapScript
+/// source.
 /// This is a generic, client-agnostic format, not a Final Whistle
 /// private format: any client can fetch it and render the snap if it
 /// knows the `type`. Decoding also accepts the original v0 shape
@@ -191,11 +192,4 @@ enum SnapPublishService {
         return (data, filename)
     }
 
-    /// The Poll JSON (the bundled SnapScript source). Static content, so
-    /// the same file is reused every time.
-    static func pollJSON(source: String) throws -> (data: Data, filename: String) {
-        let snap = PublishedSnapJSON(type: "poll", title: "Poll", match: nil, source: source)
-        let data = try JSONEncoder().encode(snap)
-        return (data, "poll.json")
-    }
 }

@@ -8,7 +8,7 @@ import SwiftUI
 // to random squares and are revealed. Halftime and fulltime scores
 // each have a winning square. No tokens, no money, just brags.
 //
-// v1: state is local to the device (like the Poll snap). Shared state
+// v1: state is local to the device. Shared state
 // lands with the FIP. Scores are entered manually. The match (home /
 // away) is set by the composer when the snap is sent; it travels in
 // the snap URL as ?home=ARS&away=CHE, and later in the Castrater

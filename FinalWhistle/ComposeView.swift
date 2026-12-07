@@ -58,7 +58,8 @@ struct ComposeView: View {
     @State private var showStickerTray = false
     /// The snap picker. Tap a snap to attach its URL as the link
     /// embed; the feed renders it as an interactive snap card, not
-    /// a link preview. Only the FIP's example snaps are offered.
+    /// a link preview. Score Square is the only snap offered for
+    /// now; more can be added later.
     @State private var showSnapPicker = false
     /// The Score Square team picker. Score Square needs a home and an
     /// away team before it can attach; the picker sets them, and the
@@ -73,10 +74,6 @@ struct ComposeView: View {
     /// does not say which snap it is, so the title is remembered here
     /// instead of derived from the link.
     @State private var attachedSnapTitleOverride: String? = nil
-    /// The Poll's published URL, cached for the session so the same
-    /// static file is not re-uploaded (and re-charged) on every attach.
-    /// Read and written on the main actor only.
-    private static var cachedPollURL: String? = nil
     @State private var scoreSquareHome: Club? = nil
     @State private var scoreSquareAway: Club? = nil
 
@@ -238,45 +235,12 @@ struct ComposeView: View {
 
     /// Attach an example snap: its URL goes into the link field, so
     /// it travels as the link embed and the feed renders it as an
-    /// interactive snap card. The Poll is published to Castrater first
-    /// (its JSON is static, so the URL is cached for the session);
-    /// other example snaps still attach by their bundled URL.
+    /// interactive snap card. (Score Square has its own attach path,
+    /// attachScoreSquare, which publishes the match JSON first.)
     private func attachSnap(_ snap: SnapDefinition) {
-        guard snap.id == "poll", let source = snap.source else {
-            linkField = snap.url.absoluteString
-            attachedSnapTitleOverride = nil
-            showSnapPicker = false
-            return
-        }
-        if let cached = Self.cachedPollURL {
-            linkField = cached
-            attachedSnapTitleOverride = "Poll"
-            showSnapPicker = false
-            return
-        }
-        snapPublishing = true
-        snapPublishError = nil
-        Task {
-            do {
-                let (data, filename) = try SnapPublishService.pollJSON(source: source)
-                let url = try await identity.uploadSnapJSON(data: data, filename: filename)
-                await MainActor.run {
-                    Self.cachedPollURL = url.absoluteString
-                    linkField = url.absoluteString
-                    attachedSnapTitleOverride = "Poll"
-                    snapPublishing = false
-                    showSnapPicker = false
-                }
-            } catch {
-                await MainActor.run {
-                    snapPublishError = error.localizedDescription
-                    linkField = snap.url.absoluteString
-                    attachedSnapTitleOverride = nil
-                    snapPublishing = false
-                    showSnapPicker = false
-                }
-            }
-        }
+        linkField = snap.url.absoluteString
+        attachedSnapTitleOverride = nil
+        showSnapPicker = false
     }
 
     /// Attach Score Square for a match. The match JSON is published
@@ -686,7 +650,7 @@ struct ComposeView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Example snaps from the Snap Compute FIP. The snap runs on your device; votes are stored locally for now.")
+                Text("Example snaps. The snap runs on your device; state is stored locally for now.")
             }
             .sheet(isPresented: $showScoreSquarePicker) {
                 ScoreSquareTeamPickerView(

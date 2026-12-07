@@ -654,8 +654,6 @@ struct ComposeView: View {
                     }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Example snaps. The snap runs on your device; state is stored locally for now.")
             }
             .sheet(isPresented: $showScoreSquarePicker) {
                 ScoreSquareTeamPickerView(

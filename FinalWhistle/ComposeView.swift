@@ -609,8 +609,13 @@ struct ComposeView: View {
                     Button {
                         showSnapPicker = true
                     } label: {
-                        Image(systemName: "bolt.fill")
-                            .font(.title2)
+                        // Finger-snapping icon by Streamline (Flex free
+                        // icons, CC BY 4.0), shipped as a vector asset
+                        // so it tints like the SF Symbols beside it.
+                        Image("SnapHand")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 22, height: 22)
                             .foregroundStyle(Color.fwAccentSoft)
                     }
                     .accessibilityLabel("Add a snap")

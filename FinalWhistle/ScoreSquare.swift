@@ -247,27 +247,31 @@ struct ScoreSquareView: View {
     }
 
     /// The grid. Rows are the home score, columns the away score. The
-    /// home crest sits at the top of the row labels and the away crest
-    /// above the column labels, so each axis is named by its team.
+    /// home crest is centered down the rows and the away crest centered
+    /// over the columns, so each axis is named by its team.
     /// The score labels (0, 1, 2, 3, 4+) are hidden until the board
     /// fills and shuffles: before that, a tap is just an entry, and
     /// showing the scores would imply the pick chooses your score.
     /// After the shuffle the labels appear, so each player can see
     /// which score their square is.
     private var grid: some View {
-        VStack(spacing: 4) {
+        // Columns: 5 cells of 44 with 4 gaps of 4. Gutter: one 28
+        // column for the home crest, one 28 column for the row labels.
+        let columnsWidth: CGFloat = 5 * 44 + 4 * 4
+        let axesWidth: CGFloat = 28 + 4 + 28
+        return VStack(spacing: 4) {
             HStack(spacing: 4) {
                 Color.clear
-                    .frame(width: 28)
+                    .frame(width: axesWidth)
                 CachedImage(url: match.away.crestURL)
                     .frame(width: 20, height: 20)
                     .clipShape(Circle())
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(width: columnsWidth, alignment: .center)
             }
             HStack(spacing: 4) {
-                CachedImage(url: match.home.crestURL)
-                    .frame(width: 20, height: 20)
-                    .clipShape(Circle())
+                Color.clear
+                    .frame(width: 28)
+                Color.clear
                     .frame(width: 28)
                 ForEach(ScoreSquareStore.labels, id: \.self) { label in
                     Text(game.shuffled ? label : "")
@@ -276,14 +280,22 @@ struct ScoreSquareView: View {
                         .frame(width: 44)
                 }
             }
-            ForEach(0..<5, id: \.self) { h in
-                HStack(spacing: 4) {
-                    Text(game.shuffled ? ScoreSquareStore.labels[h] : "")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#a6abd0"))
-                        .frame(width: 28)
-                    ForEach(0..<5, id: \.self) { a in
-                        cell(home: h, away: a)
+            HStack(spacing: 4) {
+                CachedImage(url: match.home.crestURL)
+                    .frame(width: 20, height: 20)
+                    .clipShape(Circle())
+                    .frame(width: 28)
+                VStack(spacing: 4) {
+                    ForEach(0..<5, id: \.self) { h in
+                        HStack(spacing: 4) {
+                            Text(game.shuffled ? ScoreSquareStore.labels[h] : "")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#a6abd0"))
+                                .frame(width: 28)
+                            ForEach(0..<5, id: \.self) { a in
+                                cell(home: h, away: a)
+                            }
+                        }
                     }
                 }
             }
@@ -466,7 +478,7 @@ private struct ScoreSquarePfp: View {
 
 // MARK: - Composer team picker
 //
-// Shown from the bolt menu when Score Square is picked. The composer
+// Shown from the snap picker when Score Square is picked. The composer
 // chooses a home and an away team (crests from the club registry,
 // the same logos as the EPL sticker pack); the snap URL carries them
 // as ?home=ARS&away=CHE.

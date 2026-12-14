@@ -174,6 +174,7 @@ struct CastEmbedsView: View {
     /// The sticker cap. The feed uses the default 96pt; the rooms pass
     /// 48pt so a sticker reads as a thumbnail in a chat line.
     var stickerSize: CGFloat = 96
+    @EnvironmentObject private var identity: IdentityStore
     @State private var fullscreenImage: FullscreenImageItem?
     /// Links confirmed to be snaps (they serve a SnapResponse), with
     /// their fetched definition. They render as full-width interactive
@@ -269,11 +270,12 @@ struct CastEmbedsView: View {
                 QuotedCastView(ref: ref, onOpen: onOpenQuote)
             }
         }
-        .task(id: links + castraterImageURLs) {
-            // Confirm which links are snaps. Cached per URL, so a
-            // re-render does not re-fetch.
-            for url in links where snapDefs[url] == nil {
-                if let def = await SnapFetcher.fetch(url: url) {
+        .task(id: links + castraterImageURLs + [URL(string: "fid://\(identity.activeFIDValue ?? 0)")!]) {
+            // Confirm which links are snaps. Cached per URL and viewer
+            // FID in SnapFetcher, so a re-render does not re-fetch, and
+            // signing in swaps in the personalized page.
+            for url in links {
+                if let def = await SnapFetcher.fetch(url: url, identity: identity, parentCast: cast) {
                     snapDefs[url] = def
                 }
             }
@@ -284,8 +286,8 @@ struct CastEmbedsView: View {
             // gets the snap check above. Check those too; a confirmed
             // snap moves out of `images` into `snapLinks`, and a real
             // photo fails the JSON decode and stays an image.
-            for url in castraterImageURLs where snapDefs[url] == nil {
-                if let def = await SnapFetcher.fetch(url: url) {
+            for url in castraterImageURLs {
+                if let def = await SnapFetcher.fetch(url: url, identity: identity, parentCast: cast) {
                     snapDefs[url] = def
                 }
             }

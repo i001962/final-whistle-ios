@@ -5,7 +5,17 @@
 // snaps answer over HTTP; Snap Compute snaps carry a program that runs
 // locally in a sandbox (SnapVM) and renders without a round-trip.
 //
-// What this file implements (v1, finite mode only):
+// What this file implements (finite mode only):
+// - Farcaster Snap embed rendering, separate from the app's own
+//   Score Square composing: a cast embed URL is fetched with
+//   `Accept: application/vnd.farcaster.snap+json` (content
+//   negotiation is how a snap server knows to answer SnapResponse
+//   JSON instead of its HTML page), the `ui` catalog is rendered
+//   natively, inputs are collected, and `on.press` actions run:
+//   submit (JFS-signed POST, response replaces the card), open_url,
+//   open_snap, compose_cast (prefilled composer), paginator moves.
+//   Wallet/profile/channel actions have no native route here yet and
+//   say so instead of failing silently.
 // - SnapResponse decoding (version / theme / compute / ui).
 // - A minimal SnapScript interpreter for finite SnapScript snaps.
 //   It runs the snap's `main` in-process, with an in-memory
@@ -63,6 +73,11 @@ indirect enum SnapJSON: Decodable, Hashable {
 
     var string: String? { if case .string(let s) = self { return s }; return nil }
     var int: Int64? { if case .int(let i) = self { return i }; return nil }
+    var double: Double? {
+        if case .double(let d) = self { return d }
+        if case .int(let i) = self { return Double(i) }
+        return nil
+    }
     var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
     var array: [SnapJSON]? { if case .array(let a) = self { return a }; return nil }
     var object: [String: SnapJSON]? { if case .object(let o) = self { return o }; return nil }
@@ -75,9 +90,14 @@ indirect enum SnapJSON: Decodable, Hashable {
 /// `compute` is the optional program. A snap with neither is not a snap.
 struct SnapResponse: Decodable {
     var version: String?
-    var theme: [String: String]?
+    var theme: SnapTheme?
+    var effects: [String]?
     var compute: SnapCompute?
     var ui: SnapJSON?
+
+    struct SnapTheme: Decodable {
+        var accent: String?
+    }
 
     struct SnapCompute: Decodable {
         var bytecode: String?
@@ -89,7 +109,15 @@ struct SnapResponse: Decodable {
         var stateSchema: [String: String]?
     }
 
-    var isSnap: Bool { ui != nil || compute != nil }
+    /// A real snap: a supported spec version and a ui tree with a
+    /// root and elements (compute snaps carry that static ui too).
+    /// Arbitrary JSON that merely has a `ui` key is not a snap.
+    var isSnap: Bool {
+        guard let version, ["1.0", "2.0", "2.1"].contains(version),
+              let ui, ui.child("root")?.string != nil,
+              ui.child("elements")?.object != nil else { return false }
+        return true
+    }
     var hasCompute: Bool { compute?.bytecode != nil }
 }
 
@@ -244,6 +272,18 @@ indirect enum SnapValue: Hashable {
         case .map(let m):
             let parts = m.keys.sorted().map { k in "\"\(k)\":\(m[k]!.jsonString())" }
             return "{" + parts.joined(separator: ",") + "}"
+        }
+    }
+    /// Foundation value for JSONSerialization (snap POST inputs).
+    var anyValue: Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let b): return b
+        case .int(let i): return i
+        case .double(let d): return d
+        case .string(let s): return s
+        case .array(let a): return a.map { $0.anyValue }
+        case .map(let m): return m.mapValues { $0.anyValue }
         }
     }
     /// Parse a JSON-encoded string back into a value (shared-state read).
@@ -1100,9 +1140,16 @@ struct SnapRenderSpec {
         var type: String
         var props: [String: SnapValue]
         var children: [String]
+        /// Event bindings, e.g. `on: {press: {action: "submit",
+        /// params: {target: "..."}}}`. Empty for static elements and
+        /// for SnapScript-produced specs.
+        var on: [String: SnapValue] = [:]
     }
     var root: String
     var elements: [String: Element]
+    /// `ui.state`: author-supplied values `$state` / `$template`
+    /// references resolve against, alongside the collected inputs.
+    var state: [String: SnapValue] = [:]
 
     init?(value: SnapValue) {
         guard case .map(let m) = value,
@@ -1118,37 +1165,50 @@ struct SnapRenderSpec {
             if case .array(let arr) = em["children"] {
                 children = arr.compactMap { if case .string(let s) = $0 { return s }; return nil }
             }
-            els[id] = Element(type: type, props: props, children: children)
+            var on: [String: SnapValue] = [:]
+            if case .map(let om) = em["on"] { on = om }
+            els[id] = Element(type: type, props: props, children: children, on: on)
         }
         self.root = root
         self.elements = els
+        if case .map(let sm) = m["state"] { self.state = sm }
     }
     init?(json: SnapJSON) { self.init(value: SnapValue.fromJSON(json)) }
 }
 
 // MARK: - Snap fetching
 
-/// Fetches a URL and decides whether it is a snap. A snap URL serves a
-/// SnapResponse (JSON with `ui` and/or `compute`). Anything else (HTML,
-/// an image, a 404) is not a snap and the caller falls back to the
-/// normal link preview. Results are cached per URL so the feed does not
-/// re-fetch on every scroll.
+/// Fetches a URL and decides whether it is a snap.
+///
+/// Content negotiation is the whole trick: the same URL serves an
+/// HTML page to a browser and SnapResponse JSON to a client that
+/// asks with `Accept: application/vnd.farcaster.snap+json`. Without
+/// that header a snap embed looks like any other link and falls back
+/// to a link preview — which is what happened to the Snap Compute
+/// host's Score Square casts in this feed.
+///
+/// The first fetch is anonymous: probing every link embed in the feed
+/// must not hand a signed identity to arbitrary hosts. Only once the
+/// anonymous answer proves the URL is a snap does a signed-in viewer
+/// re-fetch with a JFS `X-Snap-Payload` header, so the snap can
+/// personalize (your vote, your squares). Results are cached per URL
+/// and viewer FID so the feed does not re-fetch on every scroll.
 enum SnapFetcher {
+    static let mediaType = "application/vnd.farcaster.snap+json"
     nonisolated(unsafe) private static var cache: [String: SnapDefinition?] = [:]
     private static let lock = NSLock()
 
-    static func cached(_ url: URL) -> SnapDefinition?? {
-        lock.withLock { cache[url.absoluteString] }
-    }
-
-    static func fetch(url: URL) async -> SnapDefinition? {
-        if let c = cached(url) { return c }
+    @MainActor
+    static func fetch(url: URL, identity: IdentityStore? = nil, parentCast: Cast? = nil) async -> SnapDefinition? {
+        let fid = identity?.activeFIDValue ?? 0
+        let key = "\(fid)|\(url.absoluteString)"
+        if let c = lock.withLock({ cache[key] }) { return c }
         let def: SnapDefinition?
         if url.absoluteString.hasPrefix(SnapDefinition.scoreSquareURL.absoluteString) {
             // Score Square: the match travels in the URL query
             // (?home=ARS&away=CHE). The grid is native SwiftUI
-            // (ScoreSquareView); the subset interpreter has no grid
-            // element and no random shuffle yet.
+            // (ScoreSquareView); this is the app's own composed snap,
+            // not a fetched Farcaster Snap embed.
             def = SnapDefinition(
                 id: "score-square",
                 url: url,
@@ -1157,37 +1217,138 @@ enum SnapFetcher {
                 response: nil
             )
         } else {
-            def = await fetchRemote(url: url)
+            def = await fetchRemote(url: url, identity: identity, parentCast: parentCast)
         }
-        lock.withLock { cache[url.absoluteString] = def }
+        lock.withLock { cache[key] = def }
         return def
     }
 
-    private static func fetchRemote(url: URL) async -> SnapDefinition? {
+    /// The JFS payload a snap server receives, on an authenticated GET
+    /// (no inputs) and on a submit POST (with inputs). `audience` is
+    /// the target origin, so a payload signed for one snap host cannot
+    /// be replayed at another.
+    static func payload(fid: UInt64, target: URL, parentCast: Cast?, inputs: [String: Any]? = nil) -> [String: Any] {
+        var surface: [String: Any] = ["type": "standalone"]
+        if let parentCast {
+            let hash = parentCast.hash.hasPrefix("0x") ? parentCast.hash : "0x" + parentCast.hash
+            surface = [
+                "type": "cast",
+                "cast": ["hash": hash, "author": ["fid": parentCast.author.fid.value]],
+            ]
+        }
+        var payload: [String: Any] = [
+            "timestamp": Int64(Date().timeIntervalSince1970),
+            "audience": origin(of: target),
+            "user": ["fid": fid],
+            "surface": surface,
+        ]
+        if let inputs {
+            payload["fid"] = fid
+            payload["inputs"] = inputs
+        }
+        return payload
+    }
+
+    static func origin(of url: URL) -> String {
+        var origin = "\(url.scheme ?? "https")://\(url.host ?? "")"
+        if let port = url.port { origin += ":\(port)" }
+        return origin
+    }
+
+    private static func request(url: URL, method: String = "GET") -> URLRequest {
         var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue(mediaType, forHTTPHeaderField: "Accept")
         req.setValue("FinalWhistle/1.0", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 8
+        return req
+    }
+
+    /// One snap GET. Returns the decoded response only when the answer
+    /// really is a snap; HTML, images, 404s and other JSON are nil and
+    /// the caller falls back to the normal link preview.
+    @MainActor
+    private static func getSnap(url: URL, identity: IdentityStore?, parentCast: Cast?, authenticated: Bool) async -> SnapResponse? {
+        var req = request(url: url)
+        if authenticated, let identity, let fid = identity.activeFIDValue {
+            let payload = payload(fid: fid, target: url, parentCast: parentCast)
+            guard let signed = try? identity.signSnapPayload(payload) else { return nil }
+            req.setValue(signed.compact, forHTTPHeaderField: "X-Snap-Payload")
+        }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-        // A snap serves JSON. HTML (a normal web page) is not a snap.
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              data.count <= 2_000_000 else { return nil }
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        if ct.contains("text/html") { return nil }
-        // Our own published snap JSON (Castrater): a Score Square match.
-        // This is how snaps composed in the app now
-        // travel; the old query-param / bundled forms still work. The
-        // format is the standard Snap JSON v1 (docs/snap-json-format.md);
-        // decoding also accepts the v0 shape (`id`, no `version`).
-        if let snap = try? JSONDecoder().decode(PublishedSnapJSON.self, from: data) {
-            if snap.type == "score-square", let m = snap.match,
+        if ct.contains("text/html") || ct.hasPrefix("image/") { return nil }
+        guard let decoded = try? JSONDecoder().decode(SnapResponse.self, from: data),
+              decoded.isSnap else { return nil }
+        return decoded
+    }
+
+    @MainActor
+    private static func fetchRemote(url: URL, identity: IdentityStore?, parentCast: Cast?) async -> SnapDefinition? {
+        // Our own published snap JSON (Castrater): a Score Square match,
+        // composed in the app. Checked on the anonymous answer first so
+        // that path never changes; it is not a SnapResponse.
+        var req = request(url: url)
+        req.setValue("application/json, \(mediaType)", forHTTPHeaderField: "Accept")
+        if let (data, resp) = try? await URLSession.shared.data(for: req),
+           let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+           data.count <= 2_000_000 {
+            let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if !ct.contains("text/html"), !ct.hasPrefix("image/"),
+               let snap = try? JSONDecoder().decode(PublishedSnapJSON.self, from: data),
+               snap.type == "score-square", let m = snap.match,
                let home = ClubRegistry.club(forCode: m.home),
                let away = ClubRegistry.club(forCode: m.away) {
                 let match = ScoreSquareMatch(home: home, away: away, creatorFID: m.creator)
                 return SnapDefinition(id: "score-square", url: url, title: "Score Square", source: nil, response: nil, scoreSquareMatch: match)
             }
+            if !ct.contains("text/html"), !ct.hasPrefix("image/"),
+               let decoded = try? JSONDecoder().decode(SnapResponse.self, from: data),
+               decoded.isSnap {
+                // Proven snap. A signed-in viewer gets the personalized
+                // page; if that fails, the anonymous page still renders.
+                if identity?.activeFIDValue != nil,
+                   let personal = await getSnap(url: url, identity: identity, parentCast: parentCast, authenticated: true) {
+                    return SnapDefinition(id: url.absoluteString, url: url, title: url.host ?? "Snap", source: nil, response: personal)
+                }
+                return SnapDefinition(id: url.absoluteString, url: url, title: url.host ?? "Snap", source: nil, response: decoded)
+            }
         }
-        guard let decoded = try? JSONDecoder().decode(SnapResponse.self, from: data),
-              decoded.isSnap else { return nil }
-        return SnapDefinition(id: url.absoluteString, url: url, title: "Snap", source: nil, response: decoded)
+        return nil
+    }
+
+    /// A submit action: POST the collected inputs as a JFS envelope to
+    /// the action target and decode the next snap page. Throws with a
+    /// plain-language message the card can show.
+    @MainActor
+    static func submit(target: URL, inputs: [String: SnapValue], identity: IdentityStore, parentCast: Cast?) async throws -> SnapResponse {
+        guard let fid = identity.activeFIDValue else {
+            throw SnapError.runtime("Sign in to interact with this snap.")
+        }
+        var inputValues: [String: Any] = [:]
+        for (name, value) in inputs where !value.isNull {
+            inputValues[name] = value.anyValue
+        }
+        let payload = payload(fid: fid, target: target, parentCast: parentCast, inputs: inputValues)
+        let signed = try identity.signSnapPayload(payload)
+        var req = request(url: target, method: "POST")
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = signed.envelope
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw SnapError.runtime("The snap server did not answer.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw SnapError.runtime("The snap server refused that (\(http.statusCode)).")
+        }
+        guard data.count <= 2_000_000,
+              let decoded = try? JSONDecoder().decode(SnapResponse.self, from: data),
+              decoded.isSnap else {
+            throw SnapError.runtime("The snap server sent a page this app cannot render.")
+        }
+        return decoded
     }
 }
 
@@ -1218,35 +1379,75 @@ enum SnapExamples {
 
 // MARK: - Snap card (feed)
 
-/// An interactive snap card. Runs the snap's `main` in-process (finite
-/// mode) and renders the resulting UI natively. Toggle selections feed
-/// `inputs`; a button tap runs `main("post", inputs, button_index)` and
-/// re-renders. Emitted casts are shown as a pending note, not posted
-/// automatically.
+/// An interactive snap card: a fetched Farcaster Snap embed rendered
+/// natively, or a bundled SnapScript example run in-process.
+///
+/// Fetched snaps: the `ui` catalog renders as SwiftUI, inputs collect
+/// into `inputs`, and `on.press` actions run for real — submit POSTs
+/// the inputs JFS-signed and the response replaces the card,
+/// compose_cast opens the composer prefilled, open_url / open_snap
+/// navigate, paginator actions move locally. Actions with no native
+/// route in this app (wallet, profile, channel, mini app) say so.
+///
+/// This is the embed renderer only. Composing the app's own Score
+/// Square snap is a separate path (ComposeView + ScoreSquareView)
+/// and is untouched by it.
 struct SnapCardView: View {
     let definition: SnapDefinition
     var selfFID: Int64 = 0
-    /// The cast this snap is attached to, so a snap can reply to it
-    /// (Score Square Finalize posts the winners reply). Nil when the
-    /// card renders without a parent cast.
+    /// The cast this snap is attached to. It travels in the snap
+    /// payload surface, and Score Square Finalize replies to it.
+    /// Nil when the card renders without a parent cast.
     var parentCast: Cast? = nil
+
+    @EnvironmentObject private var identity: IdentityStore
+    @Environment(\.openURL) private var openURL
 
     @State private var spec: SnapRenderSpec?
     @State private var inputs: [String: SnapValue] = [:]
     @State private var error: String?
+    @State private var notice: String?
     @State private var emitted: [String] = []
     @State private var isLoading = true
+    @State private var isSubmitting = false
+    @State private var currentURL: URL?
+    @State private var accentName: String?
+    @State private var paginatorPage = 0
+    @State private var composePrefill: ComposePrefill?
+    /// Pages open_snap navigated away from, for the back button.
+    @State private var history: [(url: URL, spec: SnapRenderSpec, accent: String?)] = []
+
+    private struct ComposePrefill: Identifiable {
+        var id = UUID()
+        var text: String
+        var link: String
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
+                if !history.isEmpty {
+                    Button {
+                        goBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color.fwLime)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+                }
                 Text("SNAP")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color(hex: "#a2e634"))
+                    .foregroundStyle(Color.fwLime)
                 Text(definition.title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#f4f6ff"))
+                    .foregroundStyle(Color.fwText)
+                    .lineLimit(1)
                 Spacer()
+                if isSubmitting {
+                    ProgressView().controlSize(.small)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
@@ -1257,60 +1458,140 @@ struct SnapCardView: View {
             } else if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 60)
-            } else if let error {
-                Text(error)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color(hex: "#a6abd0"))
-                    .padding(12)
             } else if let spec {
                 renderElement(id: spec.root, spec: spec)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
+            } else if let error {
+                Text(error)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.fwMuted)
+                    .padding(12)
             }
 
+            if let notice {
+                Text(notice)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.fwAccentSoft)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+            if spec != nil, let error {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.fwAccentSoft)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
             if !emitted.isEmpty {
                 ForEach(Array(emitted.enumerated()), id: \.offset) { _, text in
                     Text("Would post: \(text)")
                         .font(.system(size: 12))
-                        .foregroundStyle(Color(hex: "#a6abd0"))
+                        .foregroundStyle(Color.fwMuted)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 8)
                 }
             }
         }
-        .background(Color(hex: "#12162e"))
+        .background(Color.fwPanel)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(hex: "#262c52"), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.fwLine, lineWidth: 1))
         .task { await load() }
+        .sheet(item: $composePrefill) { prefill in
+            ComposeView(prefillText: prefill.text, prefillLink: prefill.link)
+                .presentationDetents([.medium, .large])
+        }
     }
 
+    // MARK: Loading and pages
+
     private func load() async {
-        // Score Square is a native view, not SnapScript; nothing to run.
         if definition.id == "score-square" {
             isLoading = false
             return
         }
+        currentURL = definition.url
         if let source = definition.source {
             await run(source: source, action: "get", buttonIndex: 0)
-        } else if let ui = definition.response?.ui, let s = SnapRenderSpec(json: ui) {
-            spec = s
-            isLoading = false
-        } else if definition.response?.hasCompute == true {
-            error = "This snap runs bytecode, which this build does not execute yet."
-            isLoading = false
+        } else if let response = definition.response {
+            apply(response: response, url: definition.url)
         } else {
             error = "This snap has no UI to show."
-            isLoading = false
+        }
+        isLoading = false
+    }
+
+    /// Show a snap page: new spec, its theme accent, inputs reseeded
+    /// from the page's own defaults.
+    private func apply(response: SnapResponse, url: URL) {
+        guard let ui = response.ui, let newSpec = SnapRenderSpec(json: ui) else {
+            error = "This snap has no UI to show."
+            return
+        }
+        spec = newSpec
+        currentURL = url
+        accentName = response.theme?.accent
+        inputs = [:]
+        seedDefaults(from: newSpec)
+        paginatorPage = initialPaginatorPage(in: newSpec)
+        error = nil
+        notice = nil
+    }
+
+    private func goBack() {
+        guard let previous = history.popLast() else { return }
+        spec = previous.spec
+        currentURL = previous.url
+        accentName = previous.accent
+        inputs = [:]
+        seedDefaults(from: previous.spec)
+        paginatorPage = initialPaginatorPage(in: previous.spec)
+        error = nil
+        notice = nil
+    }
+
+    private func initialPaginatorPage(in spec: SnapRenderSpec) -> Int {
+        for element in spec.elements.values where element.type == "paginator" {
+            return max(0, intProp(element, "initialPage", 0))
+        }
+        return 0
+    }
+
+    /// Input defaults the author declared (toggle defaultValue, switch
+    /// defaultChecked, input/slider defaultValue) are the starting
+    /// inputs, so a submit with no taps sends what the page showed.
+    private func seedDefaults(from spec: SnapRenderSpec) {
+        for element in spec.elements.values {
+            guard let name = rawStringProp(element, "name") else { continue }
+            switch element.type {
+            case "toggle_group":
+                if let value = element.props["defaultValue"] ?? element.props["selected"] {
+                    inputs[name] = resolve(value, spec: spec)
+                }
+            case "switch":
+                if let value = element.props["defaultChecked"] {
+                    inputs[name] = resolve(value, spec: spec)
+                }
+            case "input", "slider":
+                if let value = element.props["defaultValue"] {
+                    inputs[name] = resolve(value, spec: spec)
+                }
+            default:
+                break
+            }
         }
     }
 
+    // MARK: SnapScript (bundled examples)
+
     private func run(source: String, action: String, buttonIndex: Int64) async {
-        let runtime = SnapRuntime(snapID: definition.id, selfFID: selfFID)
+        let fid = identity.activeFIDValue.map { Int64($0) } ?? selfFID
+        let runtime = SnapRuntime(snapID: definition.id, selfFID: fid)
         do {
             let out = try runtime.run(source: source, action: action, inputs: inputs, buttonIndex: buttonIndex)
-            if let out, let s = SnapRenderSpec(value: out) { spec = s }
-            // Emitted casts accumulate: a refresh ("get") after a vote
-            // ("post") must not clear the cast the vote just emitted.
+            if let out, let newSpec = SnapRenderSpec(value: out) {
+                spec = newSpec
+            }
             emitted.append(contentsOf: runtime.emittedCasts)
             error = nil
         } catch {
@@ -1319,157 +1600,937 @@ struct SnapCardView: View {
         isLoading = false
     }
 
+    private func refreshScript() async {
+        guard let source = definition.source else { return }
+        await run(source: source, action: "get", buttonIndex: 0)
+    }
+
+    // MARK: Dynamic values ($state / $template)
+
+    /// Resolve a prop or action param: `{ $state: "/inputs/board" }`
+    /// reads a collected input (or ui.state), `{ $template: "claim
+    /// ${/inputs/board}" }` interpolates. Everything else is literal.
+    private func resolve(_ value: SnapValue, spec: SnapRenderSpec) -> SnapValue {
+        switch value {
+        case .map(let map):
+            if map.count == 1, case .string(let path) = map["$state"] {
+                return lookup(path: path, spec: spec) ?? .null
+            }
+            if map.count == 1, case .string(let template) = map["$template"] {
+                return .string(interpolate(template, spec: spec))
+            }
+            return .map(map.mapValues { resolve($0, spec: spec) })
+        case .array(let array):
+            return .array(array.map { resolve($0, spec: spec) })
+        default:
+            return value
+        }
+    }
+
+    private func lookup(path: String, spec: SnapRenderSpec) -> SnapValue? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard let first = parts.first else { return nil }
+        var current: SnapValue?
+        if first == "inputs", parts.count > 1 {
+            current = inputs[parts[1]]
+            for part in parts.dropFirst(2) {
+                if case .map(let map) = current { current = map[part] } else { return nil }
+            }
+            return current
+        }
+        current = spec.state[first] ?? inputs[first]
+        for part in parts.dropFirst() {
+            if case .map(let map) = current { current = map[part] } else { return nil }
+        }
+        return current
+    }
+
+    private func interpolate(_ template: String, spec: SnapRenderSpec) -> String {
+        var result = ""
+        var rest = Substring(template)
+        while let open = rest.range(of: "${"), let close = rest.range(of: "}", range: open.upperBound..<rest.endIndex) {
+            result += rest[..<open.lowerBound]
+            let path = String(rest[open.upperBound..<close.lowerBound])
+            if let value = lookup(path: path, spec: spec), !value.isNull {
+                result += value.asString
+            }
+            rest = rest[close.upperBound...]
+        }
+        result += rest
+        return result
+    }
+
+    // MARK: Actions
+
+    private func pressAction(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> (action: String, params: [String: SnapValue])? {
+        guard case .map(let press) = element.on["press"],
+              case .string(let action) = press["action"] else { return nil }
+        var params: [String: SnapValue] = [:]
+        if case .map(let raw) = press["params"] {
+            params = raw.mapValues { resolve($0, spec: spec) }
+        }
+        return (action, params)
+    }
+
+    private func runPress(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) async {
+        guard let (action, params) = pressAction(element, spec: spec) else {
+            // No action binding: a bundled SnapScript snap treats a
+            // button tap as its "post" action.
+            if let source = definition.source {
+                await run(source: source, action: "post", buttonIndex: 0)
+                await refreshScript()
+            }
+            return
+        }
+        error = nil
+        notice = nil
+        switch action {
+        case "submit":
+            await submit(params: params)
+        case "open_url":
+            if let target = paramURL(params, "target"), let url = URL(string: target) {
+                openURL(url)
+            }
+        case "open_snap":
+            await openSnap(params: params)
+        case "compose_cast":
+            let text = paramString(params, "text") ?? ""
+            var link = ""
+            if case .array(let embeds) = params["embeds"],
+               case .string(let first) = embeds.first {
+                link = first
+            }
+            composePrefill = ComposePrefill(text: text, link: link)
+        case "paginator_next":
+            paginatorPage += 1
+        case "paginator_prev":
+            paginatorPage = max(0, paginatorPage - 1)
+        case "paginator_go_to":
+            if case .int(let page) = params["page"] {
+                paginatorPage = max(0, Int(page))
+            }
+        default:
+            notice = "This snap's \(action) action isn't supported in Final Whistle yet."
+        }
+    }
+
+    private func submit(params: [String: SnapValue]) async {
+        guard let targetString = paramString(params, "target"),
+              let base = currentURL,
+              let target = URL(string: targetString, relativeTo: base)?.absoluteURL else {
+            error = "This snap's submit target is not a valid URL."
+            return
+        }
+        guard isSecureSnapURL(target) else {
+            error = "This snap submits over plain HTTP, so Final Whistle won't sign it."
+            return
+        }
+        isSubmitting = true
+        defer { isSubmitting = false }
+        do {
+            let response = try await SnapFetcher.submit(
+                target: target, inputs: inputs, identity: identity, parentCast: parentCast
+            )
+            apply(response: response, url: target)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func openSnap(params: [String: SnapValue]) async {
+        guard let targetString = paramString(params, "target"),
+              let base = currentURL,
+              let target = URL(string: targetString, relativeTo: base)?.absoluteURL else {
+            error = "This snap's target is not a valid URL."
+            return
+        }
+        isSubmitting = true
+        defer { isSubmitting = false }
+        guard let next = await SnapFetcher.fetch(url: target, identity: identity, parentCast: parentCast),
+              let response = next.response else {
+            error = "That link is not a snap this app can render."
+            return
+        }
+        if let spec, let currentURL {
+            history.append((url: currentURL, spec: spec, accent: accentName))
+        }
+        apply(response: response, url: target)
+    }
+
+    private func isSecureSnapURL(_ url: URL) -> Bool {
+        if url.scheme?.lowercased() == "https" { return true }
+        return url.host == "localhost" || url.host == "127.0.0.1"
+    }
+
+    private func paramString(_ params: [String: SnapValue], _ key: String) -> String? {
+        if case .string(let value) = params[key], !value.isEmpty { return value }
+        return nil
+    }
+
+    private func paramURL(_ params: [String: SnapValue], _ key: String) -> String? {
+        paramString(params, key)
+    }
+
+    // MARK: Prop access
+
+    private func rawStringProp(_ element: SnapRenderSpec.Element, _ key: String) -> String? {
+        if case .string(let value) = element.props[key] { return value }
+        return nil
+    }
+
+    private func stringProp(_ element: SnapRenderSpec.Element, _ key: String, _ fallback: String, spec: SnapRenderSpec? = nil) -> String {
+        guard let raw = element.props[key] else { return fallback }
+        let value = spec.map { resolve(raw, spec: $0) } ?? raw
+        if case .string(let string) = value { return string }
+        if value.isNull { return fallback }
+        return value.asString
+    }
+
+    private func intProp(_ element: SnapRenderSpec.Element, _ key: String, _ fallback: Int) -> Int {
+        if case .int(let value) = element.props[key] { return Int(value) }
+        if case .double(let value) = element.props[key] { return Int(value) }
+        return fallback
+    }
+
+    private func doubleProp(_ element: SnapRenderSpec.Element, _ key: String, _ fallback: Double) -> Double {
+        if case .double(let value) = element.props[key] { return value }
+        if case .int(let value) = element.props[key] { return Double(value) }
+        return fallback
+    }
+
+    private func boolProp(_ element: SnapRenderSpec.Element, _ key: String, _ fallback: Bool = false) -> Bool {
+        if case .bool(let value) = element.props[key] { return value }
+        return fallback
+    }
+
+    private func gapPoints(_ element: SnapRenderSpec.Element, fallback: CGFloat = 8) -> CGFloat {
+        switch element.props["gap"] {
+        case .string(let gap):
+            switch gap {
+            case "none": return 0
+            case "sm": return 6
+            case "md": return 12
+            case "lg": return 20
+            default: return fallback
+            }
+        case .int(let gap):
+            return CGFloat(gap)
+        case .double(let gap):
+            return CGFloat(gap)
+        default:
+            return fallback
+        }
+    }
+
+    // MARK: Colours
+
+    /// Snap palette names (dark-mode hexes from @farcaster/snap) and
+    /// literal #rrggbb, resolved against the page accent.
+    private func snapColor(_ token: String?) -> Color {
+        guard let token, !token.isEmpty, token != "accent" else {
+            return paletteColor(accentName) ?? Color.fwAccent
+        }
+        if token.hasPrefix("#") { return Color(hex: token) }
+        return paletteColor(token) ?? Color.fwAccent
+    }
+
+    private func paletteColor(_ name: String?) -> Color? {
+        switch name {
+        case "gray": return Color(hex: "#908CAA")
+        case "blue": return Color(hex: "#9CCFD8")
+        case "red": return Color(hex: "#EB6F92")
+        case "amber": return Color(hex: "#F6C177")
+        case "green": return Color(hex: "#56D4A4")
+        case "teal": return Color(hex: "#3E8FB0")
+        case "purple": return Color(hex: "#C4A7E7")
+        case "pink": return Color(hex: "#EBBCBA")
+        default: return nil
+        }
+    }
+
+    /// Readable text on a #rrggbb cell, by relative luminance.
+    private func readableText(onHex hex: String) -> Color {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var value: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&value)
+        func linear(_ channel: UInt64) -> Double {
+            let s = Double(channel) / 255
+            return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear((value >> 16) & 0xFF)
+            + 0.7152 * linear((value >> 8) & 0xFF)
+            + 0.0722 * linear(value & 0xFF)
+        return luminance >= 0.5 ? Color.black.opacity(0.85) : Color.white.opacity(0.9)
+    }
+
+    private func iconSymbol(_ name: String) -> String {
+        let map: [String: String] = [
+            "arrow-right": "arrow.right", "arrow-left": "arrow.left",
+            "external-link": "arrow.up.right.square", "chevron-right": "chevron.right",
+            "check": "checkmark", "x": "xmark",
+            "alert-triangle": "exclamationmark.triangle", "info": "info.circle",
+            "clock": "clock", "heart": "heart", "message-circle": "bubble.left",
+            "repeat": "repeat", "share": "square.and.arrow.up", "user": "person",
+            "users": "person.2", "star": "star", "trophy": "trophy",
+            "zap": "bolt", "flame": "flame", "gift": "gift", "image": "photo",
+            "play": "play", "pause": "pause", "wallet": "wallet.pass",
+            "coins": "dollarsign.circle", "plus": "plus", "minus": "minus",
+            "refresh-cw": "arrow.clockwise", "bookmark": "bookmark",
+            "thumbs-up": "hand.thumbsup", "thumbs-down": "hand.thumbsdown",
+            "trending-up": "chart.line.uptrend.xyaxis",
+            "trending-down": "chart.line.downtrend.xyaxis",
+        ]
+        return map[name] ?? "circle"
+    }
+
+    // MARK: Element rendering
+
     /// Renders one element by id. Returns AnyView, not `some View`:
-    /// the stack case recurses into renderElement, and a recursive
+    /// containers recurse into renderElement, and a recursive
     /// `@ViewBuilder` returning `some View` makes the opaque type
-    /// define itself (the compiler cannot resolve the concrete type).
-    /// Type-erasing each branch to AnyView breaks the cycle.
+    /// define itself. Type-erasing each branch breaks the cycle.
     private func renderElement(id: String, spec: SnapRenderSpec) -> AnyView {
-        guard let el = spec.elements[id] else { return AnyView(EmptyView()) }
-        switch el.type {
+        guard let element = spec.elements[id] else { return AnyView(EmptyView()) }
+        switch element.type {
         case "stack":
-            let gap = CGFloat(intProp(el, "gap", 8))
-            let pad = CGFloat(intProp(el, "padding", 0))
-            return AnyView(
-                VStack(alignment: .leading, spacing: gap) {
-                    ForEach(el.children, id: \.self) { child in
-                        renderElement(id: child, spec: spec)
-                    }
-                }
-                .padding(pad)
-            )
+            return AnyView(stackView(element, spec: spec))
         case "text":
-            return AnyView(
-                Text(stringProp(el, "value", ""))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#f4f6ff"))
-            )
-        case "bar_chart":
-            return AnyView(barChart(el))
-        case "toggle_group":
-            return AnyView(toggleGroup(el))
+            return AnyView(textView(element, spec: spec))
+        case "badge":
+            return AnyView(badgeView(element, spec: spec))
         case "button":
-            return AnyView(
-                Button {
-                    Task { await onButton(el) }
-                } label: {
-                    Text(stringProp(el, "label", "Submit"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Color(hex: "#bd195d"))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-            )
+            return AnyView(buttonView(element, spec: spec))
+        case "switch":
+            return AnyView(switchView(element, spec: spec))
+        case "toggle_group":
+            return AnyView(toggleGroupView(element, spec: spec))
+        case "input":
+            return AnyView(inputView(element, spec: spec))
+        case "slider":
+            return AnyView(sliderView(element, spec: spec))
+        case "progress":
+            return AnyView(progressView(element, spec: spec))
+        case "separator":
+            return AnyView(separatorView(element))
+        case "icon":
+            return AnyView(iconView(element, spec: spec))
+        case "image":
+            return AnyView(imageView(element, spec: spec))
+        case "item":
+            return AnyView(itemView(element, spec: spec))
+        case "item_group":
+            return AnyView(itemGroupView(element, spec: spec))
+        case "bar_chart":
+            return AnyView(barChartView(element, spec: spec))
+        case "cell_grid":
+            return AnyView(cellGridView(element, spec: spec))
+        case "paginator":
+            return AnyView(paginatorView(element, spec: spec))
+        case "canvas":
+            return AnyView(canvasView(element, spec: spec))
         default:
             return AnyView(
-                Text("Unsupported snap element: \(el.type)")
+                Text("Unsupported snap element: \(element.type)")
                     .font(.system(size: 12))
-                    .foregroundStyle(Color(hex: "#a6abd0"))
+                    .foregroundStyle(Color.fwMuted)
             )
         }
     }
 
-    private func barChart(_ el: SnapRenderSpec.Element) -> some View {
-        let maxV = max(1, intProp(el, "max_value", 10))
-        var rows: [(label: String, value: Int64)] = []
-        if case .array(let arr) = el.props["data"] {
-            for item in arr {
-                if case .map(let m) = item,
-                   case .string(let label) = m["label"] {
-                    let v: Int64
-                    if case .int(let i) = m["value"] { v = i }
-                    else if case .double(let d) = m["value"] { v = Int64(d) }
-                    else { v = 0 }
-                    rows.append((label, v))
+    private func stackView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let gap = gapPoints(element)
+        let horizontal = rawStringProp(element, "direction") == "horizontal"
+        let equalWidth = boolProp(element, "equalWidth")
+        return Group {
+            if horizontal {
+                HStack(alignment: .top, spacing: gap) {
+                    ForEach(element.children, id: \.self) { child in
+                        renderElement(id: child, spec: spec)
+                            .frame(maxWidth: equalWidth ? .infinity : nil)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: gap) {
+                    ForEach(element.children, id: \.self) { child in
+                        renderElement(id: child, spec: spec)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func textView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let content = stringProp(element, "content", stringProp(element, "value", "", spec: spec), spec: spec)
+        let small = rawStringProp(element, "size") == "sm"
+        let bold = rawStringProp(element, "weight") == "bold"
+        let align = rawStringProp(element, "align")
+        let alignment: TextAlignment = align == "center" ? .center : (align == "right" ? .trailing : .leading)
+        let frameAlignment: Alignment = align == "center" ? .center : (align == "right" ? .trailing : .leading)
+        return Text(content)
+            .font(.system(size: small ? 13 : 15, weight: bold ? .semibold : .regular))
+            .foregroundStyle(small && !bold ? Color.fwMuted : Color.fwText)
+            .multilineTextAlignment(alignment)
+            .lineLimit(element.props["maxLines"] == nil ? nil : intProp(element, "maxLines", 6))
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
+    }
+
+    private func badgeView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let color = snapColor(rawStringProp(element, "color"))
+        let outline = rawStringProp(element, "variant") == "outline"
+        return HStack(spacing: 4) {
+            if let icon = rawStringProp(element, "icon") {
+                Image(systemName: iconSymbol(icon)).font(.system(size: 11, weight: .semibold))
+            }
+            Text(stringProp(element, "label", "", spec: spec))
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .foregroundStyle(outline ? color : Color.black.opacity(0.85))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(outline ? Color.clear : color)
+        .overlay(Capsule().stroke(color, lineWidth: outline ? 1 : 0))
+        .clipShape(Capsule())
+    }
+
+    private func buttonView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let primary = rawStringProp(element, "variant") != "secondary"
+        let disabled = boolProp(element, "disabled") || isSubmitting
+        return Button {
+            Task { await runPress(element, spec: spec) }
+        } label: {
+            HStack(spacing: 6) {
+                if let icon = rawStringProp(element, "icon") {
+                    Image(systemName: iconSymbol(icon)).font(.system(size: 14, weight: .semibold))
+                }
+                Text(stringProp(element, "label", "Submit", spec: spec))
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .foregroundStyle(primary ? Color.white : Color.fwText)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(primary ? snapColor(nil) : Color.fwPanelSoft)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .opacity(disabled ? 0.5 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func switchView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let name = rawStringProp(element, "name") ?? "switch"
+        let binding = Binding<Bool>(
+            get: {
+                if case .bool(let value) = inputs[name] { return value }
+                return boolProp(element, "defaultChecked")
+            },
+            set: { inputs[name] = .bool($0) }
+        )
+        return Toggle(isOn: binding) {
+            Text(stringProp(element, "label", name, spec: spec))
+                .font(.system(size: 15))
+                .foregroundStyle(Color.fwText)
+        }
+        .tint(snapColor(nil))
+    }
+
+    private func toggleGroupView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let name = rawStringProp(element, "name") ?? "choice"
+        let multiple = boolProp(element, "multiple")
+        var options: [String] = []
+        if case .array(let array) = element.props["options"] {
+            options = array.compactMap { if case .string(let value) = $0 { return value }; return nil }
+        }
+        let selected: Set<String> = {
+            switch inputs[name] {
+            case .string(let value): return [value]
+            case .array(let array):
+                return Set(array.compactMap { if case .string(let value) = $0 { return value }; return nil })
+            default: return []
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 6) {
+            if let label = rawStringProp(element, "label") {
+                Text(label).font(.system(size: 13)).foregroundStyle(Color.fwMuted)
+            }
+            ForEach(Array(stride(from: 0, to: options.count, by: 3)), id: \.self) { rowStart in
+              HStack(spacing: 8) {
+                ForEach(options[rowStart..<min(rowStart + 3, options.count)], id: \.self) { option in
+                    let isSelected = selected.contains(option)
+                    Button {
+                        if multiple {
+                            var next = selected
+                            if isSelected { next.remove(option) } else { next.insert(option) }
+                            inputs[name] = .array(options.filter { next.contains($0) }.map { .string($0) })
+                        } else {
+                            inputs[name] = .string(option)
+                        }
+                        if definition.source != nil {
+                            Task { await refreshScript() }
+                        }
+                    } label: {
+                        Text(option)
+                            .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? Color.white : Color.fwText)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(isSelected ? snapColor(nil) : Color.fwPanelSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 999))
+                    }
+                    .buttonStyle(.plain)
+                }
+              }
+            }
+        }
+    }
+
+    private func inputView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let name = rawStringProp(element, "name") ?? "input"
+        let binding = Binding<String>(
+            get: {
+                if case .string(let value) = inputs[name] { return value }
+                return rawStringProp(element, "defaultValue") ?? ""
+            },
+            set: { inputs[name] = .string($0) }
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            if let label = rawStringProp(element, "label") {
+                Text(label).font(.system(size: 13)).foregroundStyle(Color.fwMuted)
+            }
+            TextField(rawStringProp(element, "placeholder") ?? "", text: binding)
+                .font(.system(size: 15))
+                .foregroundStyle(Color.fwText)
+                .keyboardType(rawStringProp(element, "type") == "number" ? .decimalPad : .default)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.fwPanelSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func sliderView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let name = rawStringProp(element, "name") ?? "slider"
+        let low = doubleProp(element, "min", 0)
+        let high = max(low, doubleProp(element, "max", 100))
+        let step = doubleProp(element, "step", 1)
+        let binding = Binding<Double>(
+            get: {
+                switch inputs[name] {
+                case .double(let value): return value
+                case .int(let value): return Double(value)
+                default: return doubleProp(element, "defaultValue", low)
+                }
+            },
+            set: { inputs[name] = .double($0) }
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if let label = rawStringProp(element, "label") {
+                    Text(label).font(.system(size: 13)).foregroundStyle(Color.fwMuted)
+                }
+                Spacer()
+                if boolProp(element, "showValue") {
+                    Text(SnapValue.formatDouble(binding.wrappedValue))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.fwText)
+                }
+            }
+            Slider(value: binding, in: low...high, step: step > 0 ? step : 1)
+                .tint(snapColor(nil))
+        }
+    }
+
+    private func progressView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let value = doubleProp(element, "value", 0)
+        let maxValue = max(1, doubleProp(element, "max", 100))
+        return VStack(alignment: .leading, spacing: 6) {
+            if let label = rawStringProp(element, "label") {
+                Text(label).font(.system(size: 13)).foregroundStyle(Color.fwMuted)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 4).fill(Color.fwLine)
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(snapColor(rawStringProp(element, "color")))
+                        .frame(width: geo.size.width * CGFloat(min(1, max(0, value / maxValue))))
+                }
+            }
+            .frame(height: 8)
+        }
+    }
+
+    private func separatorView(_ element: SnapRenderSpec.Element) -> some View {
+        Group {
+            if rawStringProp(element, "orientation") == "vertical" {
+                Rectangle().fill(Color.fwLine).frame(width: 1)
+            } else {
+                Rectangle().fill(Color.fwLine).frame(height: 1)
+            }
+        }
+    }
+
+    private func iconView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        Image(systemName: iconSymbol(rawStringProp(element, "name") ?? "circle"))
+            .font(.system(size: rawStringProp(element, "size") == "sm" ? 14 : 20, weight: .semibold))
+            .foregroundStyle(snapColor(rawStringProp(element, "color")))
+    }
+
+    private func imageView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let aspectParts = (rawStringProp(element, "aspect") ?? "16:9").split(separator: ":")
+        let ratio: CGFloat = {
+            guard aspectParts.count == 2,
+                  let width = Double(aspectParts[0]),
+                  let height = Double(aspectParts[1]), height > 0 else { return 16.0 / 9.0 }
+            return CGFloat(width / height)
+        }()
+        return ZStack(alignment: .bottomLeading) {
+            AsyncImage(url: URL(string: stringProp(element, "url", "", spec: spec))) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFill()
+                default:
+                    ZStack {
+                        Color.fwPanelSoft
+                        Image(systemName: "photo").foregroundStyle(Color.fwMuted)
+                    }
+                }
+            }
+            if rawStringProp(element, "title") != nil || rawStringProp(element, "subtitle") != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let title = rawStringProp(element, "title") {
+                        Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.white)
+                    }
+                    if let subtitle = rawStringProp(element, "subtitle") {
+                        Text(subtitle).font(.system(size: 13)).foregroundStyle(Color.white.opacity(0.85))
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.black.opacity(0.45))
+            }
+        }
+        .aspectRatio(ratio, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func itemView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            if case .map(let media) = element.props["media"] {
+                if case .string(let variant) = media["variant"], variant == "image",
+                   case .string(let urlString) = media["url"], let url = URL(string: urlString) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFill()
+                        default:
+                            Color.fwPanelSoft
+                        }
+                    }
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                } else if case .string(let name) = media["name"] {
+                    Image(systemName: iconSymbol(name))
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(snapColor(nil))
+                        .frame(width: 40, height: 40)
+                        .background(Color.fwPanelSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stringProp(element, "title", "", spec: spec))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.fwText)
+                if let description = rawStringProp(element, "description") {
+                    Text(description)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.fwMuted)
+                }
+            }
+            Spacer()
+            ForEach(element.children, id: \.self) { child in
+                renderElement(id: child, spec: spec)
+            }
+        }
+    }
+
+    private func itemGroupView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        VStack(alignment: .leading, spacing: gapPoints(element, fallback: 10)) {
+            ForEach(element.children, id: \.self) { child in
+                renderElement(id: child, spec: spec)
+                if boolProp(element, "separator"), child != element.children.last {
+                    Rectangle().fill(Color.fwLine).frame(height: 1)
                 }
             }
         }
+        .padding(boolProp(element, "border") ? 12 : 0)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.fwLine, lineWidth: boolProp(element, "border") ? 1 : 0)
+        )
+    }
+
+    private func barChartView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        var rows: [(label: String, value: Double, color: String?)] = []
+        let rawBars = element.props["bars"] ?? element.props["data"]
+        if case .array(let array) = rawBars {
+            for item in array {
+                guard case .map(let map) = item,
+                      case .string(let label) = map["label"] else { continue }
+                var value = 0.0
+                if case .int(let int) = map["value"] { value = Double(int) }
+                if case .double(let double) = map["value"] { value = double }
+                var color: String?
+                if case .string(let token) = map["color"] { color = token }
+                rows.append((label, value, color))
+            }
+        }
+        let maxValue = max(1, doubleProp(element, "max", doubleProp(element, "max_value", rows.map { $0.value }.max() ?? 1)))
         return VStack(alignment: .leading, spacing: 6) {
             ForEach(rows, id: \.label) { row in
                 HStack(spacing: 8) {
                     Text(row.label)
                         .font(.system(size: 13))
-                        .foregroundStyle(Color(hex: "#a6abd0"))
-                        .frame(width: 44, alignment: .leading)
+                        .foregroundStyle(Color.fwMuted)
+                        .frame(width: 72, alignment: .leading)
+                        .lineLimit(1)
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 4).fill(Color.fwLine)
                             RoundedRectangle(cornerRadius: 4)
-                                .fill(Color(hex: "#262c52"))
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color(hex: "#bd195d"))
-                                .frame(width: geo.size.width * CGFloat(row.value) / CGFloat(maxV))
+                                .fill(snapColor(row.color ?? rawStringProp(element, "color")))
+                                .frame(width: geo.size.width * CGFloat(min(1, row.value / maxValue)))
                         }
                     }
                     .frame(height: 14)
-                    Text("\(row.value)")
+                    Text(SnapValue.formatDouble(row.value))
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#f4f6ff"))
-                        .frame(width: 24, alignment: .trailing)
+                        .foregroundStyle(Color.fwText)
+                        .frame(width: 32, alignment: .trailing)
                 }
             }
         }
     }
 
-    private func toggleGroup(_ el: SnapRenderSpec.Element) -> some View {
-        let name = stringProp(el, "name", "choice")
-        let options: [String] = {
-            if case .array(let arr) = el.props["options"] {
-                return arr.compactMap { if case .string(let s) = $0 { return s }; return nil }
+    private func cellGridView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let cols = min(32, max(1, intProp(element, "cols", 5)))
+        let rows = min(16, max(1, intProp(element, "rows", 5)))
+        let name = rawStringProp(element, "name") ?? "grid_tap"
+        let select = rawStringProp(element, "select") ?? "off"
+        let square = rawStringProp(element, "cellAspectRatio") == "square"
+        let rowHeight = CGFloat(intProp(element, "rowHeight", 28))
+        let gap = gapPoints(element, fallback: 2)
+        var cells: [String: [String: SnapValue]] = [:]
+        if case .array(let array) = element.props["cells"] {
+            for item in array {
+                guard case .map(let map) = item else { continue }
+                var row = 0
+                var col = 0
+                if case .int(let value) = map["row"] { row = Int(value) }
+                if case .int(let value) = map["col"] { col = Int(value) }
+                cells["\(row),\(col)"] = map
             }
-            return []
+        }
+        let selected: Set<String> = {
+            guard select != "off", case .string(let value) = inputs[name], !value.isEmpty else { return [] }
+            return select == "multiple" ? Set(value.split(separator: "|").map(String.init)) : [value]
         }()
-        let selected = selectedValue(el, name: name)
-        return HStack(spacing: 8) {
-            ForEach(options, id: \.self) { opt in
-                let isSel = selected == opt
+        let maxWidth: CGFloat? = {
+            switch rawStringProp(element, "maxWidth") {
+            case "sm": return 160
+            case "md": return 220
+            default: return nil
+            }
+        }()
+        return VStack(spacing: gap) {
+          ForEach(0..<rows, id: \.self) { row in
+            HStack(spacing: gap) {
+              ForEach(0..<cols, id: \.self) { col in
+                let cell = cells["\(row),\(col)"]
+                var content = ""
+                var colorToken: String?
+                var textToken: String?
+                var wire = "\(row),\(col)"
+                if case .string(let value) = cell?["content"] { content = value }
+                if case .string(let value) = cell?["color"] { colorToken = value }
+                if case .string(let value) = cell?["textColor"] { textToken = value }
+                if case .string(let value) = cell?["value"] { wire = value }
+                let isSelected = selected.contains(wire)
+                let background = colorToken.map { snapColor($0) } ?? Color.white.opacity(0.05)
+                let foreground: Color = {
+                    if let textToken { return snapColor(textToken) }
+                    if let colorToken, colorToken.hasPrefix("#") { return readableText(onHex: colorToken) }
+                    return Color.fwText
+                }()
                 Button {
-                    inputs[name] = .string(opt)
-                    Task { await refresh() }
+                    if select == "multiple" {
+                        var next = selected
+                        if isSelected { next.remove(wire) } else { next.insert(wire) }
+                        inputs[name] = .string(next.sorted().joined(separator: "|"))
+                    } else {
+                        inputs[name] = .string(wire)
+                    }
+                    if select == "off", element.on["press"] != nil {
+                        Task { await runPress(element, spec: spec) }
+                    }
                 } label: {
-                    Text(opt)
-                        .font(.system(size: 14, weight: isSel ? .semibold : .regular))
-                        .foregroundStyle(isSel ? .white : Color(hex: "#f4f6ff"))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(isSel ? Color(hex: "#bd195d") : Color(hex: "#262c52"))
-                        .clipShape(RoundedRectangle(cornerRadius: 999))
+                    Text(content)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: square ? nil : rowHeight)
+                        .aspectRatio(square ? 1 : nil, contentMode: .fit)
+                        .background(background)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color.white, lineWidth: isSelected ? 2 : 0)
+                        )
                 }
                 .buttonStyle(.plain)
+                .disabled(select == "off" && element.on["press"] == nil)
+              }
+            }
+          }
+        }
+        .padding(4)
+        .background(Color.fwPanelSoft.opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: maxWidth)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func paginatorView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let pages = element.children
+        let page = min(max(0, paginatorPage), max(0, pages.count - 1))
+        let showControls = element.props["showControls"] == nil ? true : boolProp(element, "showControls")
+        let showIndicators = element.props["showIndicators"] == nil ? true : boolProp(element, "showIndicators")
+        return VStack(alignment: .leading, spacing: 10) {
+            if pages.indices.contains(page) {
+                renderElement(id: pages[page], spec: spec)
+            }
+            if showIndicators, pages.count > 1 {
+                HStack(spacing: 6) {
+                    ForEach(pages.indices, id: \.self) { index in
+                        Circle()
+                            .fill(index == page ? snapColor(nil) : Color.fwLine)
+                            .frame(width: 7, height: 7)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            if showControls, pages.count > 1 {
+                HStack {
+                    Button("Previous") { paginatorPage = max(0, page - 1) }
+                        .disabled(page == 0)
+                    Spacer()
+                    Button("Next") { paginatorPage = min(pages.count - 1, page + 1) }
+                        .disabled(page >= pages.count - 1)
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.fwLime)
             }
         }
     }
 
-    /// The selected option: the local input wins (the user just tapped),
-    /// otherwise the snap's `selected` prop (e.g. my existing vote).
-    private func selectedValue(_ el: SnapRenderSpec.Element, name: String) -> String? {
-        if case .string(let s) = inputs[name] { return s }
-        if case .string(let s) = el.props["selected"] { return s }
-        return nil
-    }
-
-    private func onButton(_ el: SnapRenderSpec.Element) async {
-        guard let source = definition.source else { return }
-        // A button press is a "post" action; the snap writes state and
-        // re-renders. Button index is 0 for single-button snaps.
-        await run(source: source, action: "post", buttonIndex: 0)
-        await refresh()
-    }
-
-    private func refresh() async {
-        guard let source = definition.source else { return }
-        await run(source: source, action: "get", buttonIndex: 0)
-    }
-
-    private func stringProp(_ el: SnapRenderSpec.Element, _ key: String, _ fallback: String) -> String {
-        if case .string(let s) = el.props[key] { return s }
-        return fallback
-    }
-    private func intProp(_ el: SnapRenderSpec.Element, _ key: String, _ fallback: Int64) -> Int64 {
-        if case .int(let i) = el.props[key] { return i }
-        if case .double(let d) = el.props[key] { return Int64(d) }
-        return fallback
+    /// Static canvas ops (rect / circle / line / text / polygon) in
+    /// the snap's logical coordinate space, scaled to card width.
+    /// Sprite ops and continuous-session controls are not drawn here;
+    /// a compute snap still shows its static ui frame.
+    private func canvasView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {
+        let width = max(1, doubleProp(element, "width", 320))
+        let height = max(1, doubleProp(element, "height", 240))
+        var ops: [[String: SnapValue]] = []
+        if case .array(let array) = element.props["ops"] {
+            for item in array {
+                if case .map(let map) = item { ops.append(map) }
+            }
+        }
+        let background = rawStringProp(element, "background").map { snapColor($0) } ?? Color.fwPanelSoft
+        return Canvas { context, size in
+            let scaleX = size.width / CGFloat(width)
+            let scaleY = size.height / CGFloat(height)
+            func point(_ x: Double, _ y: Double) -> CGPoint {
+                CGPoint(x: CGFloat(x) * scaleX, y: CGFloat(y) * scaleY)
+            }
+            func number(_ map: [String: SnapValue], _ key: String) -> Double {
+                if case .int(let value) = map[key] { return Double(value) }
+                if case .double(let value) = map[key] { return value }
+                return 0
+            }
+            for op in ops {
+                guard case .string(let kind) = op["op"] else { continue }
+                var color = snapColor(nil)
+                if case .string(let token) = op["color"] { color = snapColor(token) }
+                let filled = op["fill"] != .bool(false)
+                switch kind {
+                case "rect":
+                    let rect = CGRect(
+                        x: CGFloat(number(op, "x")) * scaleX,
+                        y: CGFloat(number(op, "y")) * scaleY,
+                        width: CGFloat(number(op, "w")) * scaleX,
+                        height: CGFloat(number(op, "h")) * scaleY
+                    )
+                    if filled {
+                        context.fill(Path(rect), with: .color(color))
+                    } else {
+                        context.stroke(Path(rect), with: .color(color), lineWidth: 2)
+                    }
+                case "circle":
+                    let radius = CGFloat(number(op, "r")) * scaleX
+                    let center = point(number(op, "x"), number(op, "y"))
+                    let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+                    if filled {
+                        context.fill(Path(ellipseIn: rect), with: .color(color))
+                    } else {
+                        context.stroke(Path(ellipseIn: rect), with: .color(color), lineWidth: 2)
+                    }
+                case "line":
+                    var path = Path()
+                    path.move(to: point(number(op, "x1"), number(op, "y1")))
+                    path.addLine(to: point(number(op, "x2"), number(op, "y2")))
+                    context.stroke(path, with: .color(color), lineWidth: max(1, CGFloat(number(op, "width")) * scaleX))
+                case "polygon":
+                    var coords: [Double] = []
+                    if case .array(let array) = op["points"] {
+                        for item in array {
+                            if case .int(let value) = item { coords.append(Double(value)) }
+                            if case .double(let value) = item { coords.append(value) }
+                        }
+                    }
+                    guard coords.count >= 6 else { continue }
+                    var path = Path()
+                    path.move(to: point(coords[0], coords[1]))
+                    var index = 2
+                    while index + 1 < coords.count {
+                        path.addLine(to: point(coords[index], coords[index + 1]))
+                        index += 2
+                    }
+                    path.closeSubpath()
+                    context.stroke(path, with: .color(color), lineWidth: max(1, CGFloat(number(op, "width")) * scaleX))
+                case "text":
+                    guard case .string(let text) = op["text"] else { continue }
+                    let fontSize = max(8, CGFloat(number(op, "size") == 0 ? 14 : number(op, "size")) * scaleX)
+                    let anchor: UnitPoint = {
+                        if case .string(let align) = op["align"] {
+                            if align == "center" { return .center }
+                            if align == "right" { return .trailing }
+                        }
+                        return .leading
+                    }()
+                    context.draw(
+                        Text(text).font(.system(size: fontSize)).foregroundColor(color),
+                        at: point(number(op, "x"), number(op, "y")),
+                        anchor: anchor
+                    )
+                default:
+                    continue
+                }
+            }
+        }
+        .aspectRatio(CGFloat(width / height), contentMode: .fit)
+        .background(background)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }

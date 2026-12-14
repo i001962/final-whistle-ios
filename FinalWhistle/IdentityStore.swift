@@ -853,6 +853,44 @@ final class IdentityStore: ObservableObject {
         )
     }
 
+    /// The active FID as a plain number, for snap payloads. Nil signed out.
+    var activeFIDValue: UInt64? { record?.fid.value }
+
+    /// Sign a Farcaster Snap payload as a JFS (JSON Farcaster Signature)
+    /// envelope: `{header, payload, signature}`, each base64url. The
+    /// header names this FID's Ed25519 signer as an `app_key`; the
+    /// signature is over the ASCII bytes of `header.payload`, which is
+    /// what `@farcaster/jfs` verifies. Returns the envelope JSON (POST
+    /// body) and the compact `header.payload.signature` form (the
+    /// `X-Snap-Payload` header on an authenticated GET). The seed never
+    /// leaves the Keychain; only the signature does.
+    func signSnapPayload(_ payload: [String: Any]) throws -> (envelope: Data, compact: String) {
+        guard let fid = record?.fid else { throw IdentityError.notSignedIn }
+        let seed = try signerSeed()
+        let signer = try Ed25519Signer(seed: seed)
+        let header: [String: Any] = [
+            "fid": fid.value,
+            "type": "app_key",
+            "key": "0x" + signer.publicKey.hexString,
+        ]
+        func base64url(_ data: Data) -> String {
+            data.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        }
+        let headerPart = base64url(try JSONSerialization.data(withJSONObject: header, options: [.sortedKeys]))
+        let payloadPart = base64url(try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]))
+        let signingInput = "\(headerPart).\(payloadPart)"
+        let signature = try signer.sign(Data(signingInput.utf8))
+        let signaturePart = base64url(signature)
+        let envelope = try JSONSerialization.data(
+            withJSONObject: ["header": headerPart, "payload": payloadPart, "signature": signaturePart],
+            options: [.sortedKeys]
+        )
+        return (envelope, "\(signingInput).\(signaturePart)")
+    }
+
     /// Upload a snap JSON to Castrater Storage and return its public URL.
     /// Same service-account pattern as `uploadImage`: the space API key
     /// identifies the app and the FID's signer signature authorizes the

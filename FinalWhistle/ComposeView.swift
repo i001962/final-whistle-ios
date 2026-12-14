@@ -27,10 +27,14 @@ struct ComposeView: View {
     /// up instead of refreshing once and missing it.
     var onPosted: ((String) -> Void)? = nil
 
-    init(parent: Cast? = nil, quoted: Cast? = nil, onPosted: ((String) -> Void)? = nil) {
+    init(parent: Cast? = nil, quoted: Cast? = nil, prefillText: String = "", prefillLink: String = "", onPosted: ((String) -> Void)? = nil) {
         self.parent = parent
         self.quoted = quoted
         self.onPosted = onPosted
+        // A snap's compose_cast action opens this composer prefilled;
+        // the user still reviews and taps Post themselves.
+        _text = State(initialValue: prefillText)
+        _linkField = State(initialValue: prefillLink)
     }
 
     @State private var text = ""

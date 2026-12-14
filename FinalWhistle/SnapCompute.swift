@@ -2343,53 +2343,12 @@ struct SnapCardView: View {
             }
         }()
         return VStack(spacing: gap) {
-          ForEach(0..<rows, id: \.self) { row in
+          ForEach(Array(0..<rows), id: \.self) { row in
             HStack(spacing: gap) {
-              ForEach(0..<cols, id: \.self) { col in
-                let cell = cells["\(row),\(col)"]
-                var content = ""
-                var colorToken: String?
-                var textToken: String?
-                var wire = "\(row),\(col)"
-                if case .string(let value) = cell?["content"] { content = value }
-                if case .string(let value) = cell?["color"] { colorToken = value }
-                if case .string(let value) = cell?["textColor"] { textToken = value }
-                if case .string(let value) = cell?["value"] { wire = value }
-                let isSelected = selected.contains(wire)
-                let background = colorToken.map { snapColor($0) } ?? Color.white.opacity(0.05)
-                let foreground: Color = {
-                    if let textToken { return snapColor(textToken) }
-                    if let colorToken, colorToken.hasPrefix("#") { return readableText(onHex: colorToken) }
-                    return Color.fwText
-                }()
-                Button {
-                    if select == "multiple" {
-                        var next = selected
-                        if isSelected { next.remove(wire) } else { next.insert(wire) }
-                        inputs[name] = .string(next.sorted().joined(separator: "|"))
-                    } else {
-                        inputs[name] = .string(wire)
-                    }
-                    if select == "off", element.on["press"] != nil {
-                        Task { await runPress(element, spec: spec) }
-                    }
-                } label: {
-                    Text(content)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(foreground)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: square ? nil : rowHeight)
-                        .aspectRatio(square ? 1 : nil, contentMode: .fit)
-                        .background(background)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.white, lineWidth: isSelected ? 2 : 0)
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(select == "off" && element.on["press"] == nil)
+              ForEach(Array(0..<cols), id: \.self) { col in
+                cellButton(element, spec: spec, row: row, col: col, cell: cells["\(row),\(col)"],
+                           selected: selected, name: name, select: select,
+                           square: square, rowHeight: rowHeight)
               }
             }
           }
@@ -2399,6 +2358,57 @@ struct SnapCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .frame(maxWidth: maxWidth)
         .frame(maxWidth: .infinity)
+    }
+
+    private func cellButton(
+        _ element: SnapRenderSpec.Element, spec: SnapRenderSpec,
+        row: Int, col: Int, cell: [String: SnapValue]?,
+        selected: Set<String>, name: String, select: String,
+        square: Bool, rowHeight: CGFloat
+    ) -> some View {
+        var content = ""
+        var colorToken: String?
+        var textToken: String?
+        var wire = "\(row),\(col)"
+        if case .string(let value) = cell?["content"] { content = value }
+        if case .string(let value) = cell?["color"] { colorToken = value }
+        if case .string(let value) = cell?["textColor"] { textToken = value }
+        if case .string(let value) = cell?["value"] { wire = value }
+        let isSelected = selected.contains(wire)
+        let background = colorToken.map { snapColor($0) } ?? Color.white.opacity(0.05)
+        let foreground: Color = {
+            if let textToken { return snapColor(textToken) }
+            if let colorToken, colorToken.hasPrefix("#") { return readableText(onHex: colorToken) }
+            return Color.fwText
+        }()
+        return Button {
+            if select == "multiple" {
+                var next = selected
+                if isSelected { next.remove(wire) } else { next.insert(wire) }
+                inputs[name] = .string(next.sorted().joined(separator: "|"))
+            } else {
+                inputs[name] = .string(wire)
+            }
+            if select == "off", element.on["press"] != nil {
+                Task { await runPress(element, spec: spec) }
+            }
+        } label: {
+            Text(content)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(foreground)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: square ? nil : rowHeight)
+                .aspectRatio(square ? 1 : nil, contentMode: .fit)
+                .background(background)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.white, lineWidth: isSelected ? 2 : 0)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(select == "off" && element.on["press"] == nil)
     }
 
     private func paginatorView(_ element: SnapRenderSpec.Element, spec: SnapRenderSpec) -> some View {

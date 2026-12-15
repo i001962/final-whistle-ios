@@ -62,8 +62,7 @@ struct ComposeView: View {
     @State private var showStickerTray = false
     /// The snap picker. Tap a snap to attach its URL as the link
     /// embed; the feed renders it as an interactive snap card, not
-    /// a link preview. Score Square is the only snap offered for
-    /// now; more can be added later.
+    /// a link preview. Score Square and IsoGlass Square are offered.
     @State private var showSnapPicker = false
     /// The Score Square team picker. Score Square needs a home and an
     /// away team before it can attach; the picker sets them, and the
@@ -80,6 +79,10 @@ struct ComposeView: View {
     @State private var attachedSnapTitleOverride: String? = nil
     @State private var scoreSquareHome: Club? = nil
     @State private var scoreSquareAway: Club? = nil
+    /// Which match snap the team picker is attaching: Score Square
+    /// or its IsoGlass sibling. The picker and match flow are shared;
+    /// the published snap type and fallback URL differ.
+    @State private var pendingMatchSnapIsIsoGlass = false
 
     /// A photo attached to this post. Picking a photo uploads it to
     /// Castrater and stores the returned public URL; the URL travels
@@ -234,6 +237,9 @@ struct ComposeView: View {
         if trimmedLink.hasPrefix(SnapDefinition.scoreSquareURL.absoluteString) {
             return "Score Square"
         }
+        if trimmedLink.hasPrefix(SnapDefinition.isoglassSquareURL.absoluteString) {
+            return "IsoGlass Square"
+        }
         return nil
     }
 
@@ -252,10 +258,12 @@ struct ComposeView: View {
     /// the snap is a real file, not a match spoofed in the link. If the
     /// publish fails, the snap still attaches with the match in the link
     /// and the error is shown.
-    private func attachScoreSquare(home: Club, away: Club) {
+    private func attachScoreSquare(home: Club, away: Club, isoglass: Bool = false) {
         let creator = identity.record?.fid.value
         // Fallback link (match in the query) if the publish fails.
-        var components = URLComponents(url: SnapDefinition.scoreSquareURL, resolvingAgainstBaseURL: false)!
+        let baseURL = isoglass ? SnapDefinition.isoglassSquareURL : SnapDefinition.scoreSquareURL
+        let snapTitle = isoglass ? "IsoGlass Square" : "Score Square"
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         var items = [
             URLQueryItem(name: "home", value: home.code),
             URLQueryItem(name: "away", value: away.code),
@@ -264,16 +272,18 @@ struct ComposeView: View {
             items.append(URLQueryItem(name: "creator", value: String(fid)))
         }
         components.queryItems = items
-        let fallbackURL = components.url?.absoluteString ?? SnapDefinition.scoreSquareURL.absoluteString
+        let fallbackURL = components.url?.absoluteString ?? baseURL.absoluteString
         snapPublishing = true
         snapPublishError = nil
         Task {
             do {
-                let (data, filename) = try SnapPublishService.scoreSquareJSON(home: home, away: away, creator: creator)
+                let (data, filename) = isoglass
+                    ? try SnapPublishService.isoglassSquareJSON(home: home, away: away, creator: creator)
+                    : try SnapPublishService.scoreSquareJSON(home: home, away: away, creator: creator)
                 let url = try await identity.uploadSnapJSON(data: data, filename: filename)
                 await MainActor.run {
                     linkField = url.absoluteString
-                    attachedSnapTitleOverride = "Score Square"
+                    attachedSnapTitleOverride = snapTitle
                     snapPublishing = false
                     showScoreSquarePicker = false
                     showSnapPicker = false
@@ -282,7 +292,7 @@ struct ComposeView: View {
                 await MainActor.run {
                     snapPublishError = error.localizedDescription
                     linkField = fallbackURL
-                    attachedSnapTitleOverride = "Score Square"
+                    attachedSnapTitleOverride = snapTitle
                     snapPublishing = false
                     showScoreSquarePicker = false
                     showSnapPicker = false
@@ -648,7 +658,8 @@ struct ComposeView: View {
             .confirmationDialog("Add a snap", isPresented: $showSnapPicker, titleVisibility: .visible) {
                 ForEach(SnapExamples.all, id: \.definition.id) { example in
                     Button(example.definition.title) {
-                        if example.definition.id == "score-square" {
+                        if example.definition.id == "score-square" || example.definition.id == "isoglass-square" {
+                            pendingMatchSnapIsIsoGlass = example.definition.id == "isoglass-square"
                             scoreSquareHome = nil
                             scoreSquareAway = nil
                             showScoreSquarePicker = true
@@ -665,7 +676,7 @@ struct ComposeView: View {
                     away: $scoreSquareAway,
                     onAttach: {
                         if let home = scoreSquareHome, let away = scoreSquareAway {
-                            attachScoreSquare(home: home, away: away)
+                            attachScoreSquare(home: home, away: away, isoglass: pendingMatchSnapIsIsoGlass)
                         }
                     },
                     onCancel: { showScoreSquarePicker = false }

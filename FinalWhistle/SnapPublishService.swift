@@ -192,4 +192,20 @@ enum SnapPublishService {
         return (data, filename)
     }
 
+    /// The IsoGlass Square JSON for a match. Same match payload as
+    /// Score Square, different snap type, so existing Score Square
+    /// casts and clients are untouched: a client that does not know
+    /// `isoglass-square` shows a link preview.
+    static func isoglassSquareJSON(home: Club, away: Club, creator: UInt64?) throws -> (data: Data, filename: String) {
+        let snap = PublishedSnapJSON(
+            type: "isoglass-square",
+            title: "IsoGlass Square",
+            match: PublishedSnapJSON.ScoreSquareMatchJSON(home: home.code, away: away.code, creator: creator),
+            source: nil
+        )
+        let data = try JSONEncoder().encode(snap)
+        let filename = "isoglass-square-\(home.code)-\(away.code).json"
+        return (data, filename)
+    }
+
 }

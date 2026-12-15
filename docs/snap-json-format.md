@@ -17,7 +17,7 @@ Every snap JSON has these fields:
 | `version` | number | yes | Format version. Currently `1`. |
 | `type` | string | yes | The snap kind, e.g. `score-square`. |
 | `title` | string | yes | Human-readable name, shown by the client. |
-| `match` | object | only for `score-square` | The Score Square match. |
+| `match` | object | only for `score-square` / `isoglass-square` | The match. |
 | `source` | string | only for scripted snaps | The snap's SnapScript source. |
 
 A client reads `version` and `type` first. If `version` is newer than
@@ -54,6 +54,28 @@ that does not know a code shows the code itself.
 
 State (claims, shuffle, scores, winners) is per-client for now. A
 shared-state version will use the snap's URL as the state key.
+
+## `isoglass-square`
+
+The Score Square game rendered as an isometric glass board. Same
+`match` payload as `score-square`; only the `type` and `title`
+differ. Presentation is the client's job: the JSON carries no scene,
+assets, or animation. A client that knows `score-square` but not
+`isoglass-square` shows a link preview, and existing Score Square
+snaps are unaffected.
+
+```json
+{
+  "version": 1,
+  "type": "isoglass-square",
+  "title": "IsoGlass Square",
+  "match": {
+    "home": "ATM",
+    "away": "BAR",
+    "creator": 4294967327
+  }
+}
+```
 
 ## Compatibility
 

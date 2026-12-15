@@ -136,6 +136,7 @@ struct SnapDefinition: Identifiable, Hashable {
     var scoreSquareMatch: ScoreSquareMatch? = nil
 
     static let scoreSquareURL = URL(string: "https://final-whistle.app/snaps/score-square")!
+    static let isoglassSquareURL = URL(string: "https://final-whistle.app/snaps/isoglass-square")!
 
     // Identity is the id: two definitions with the same id are the
     // same snap. The conformance is manual because the response is
@@ -1216,6 +1217,16 @@ enum SnapFetcher {
                 source: nil,
                 response: nil
             )
+        } else if url.absoluteString.hasPrefix(SnapDefinition.isoglassSquareURL.absoluteString) {
+            // IsoGlass Square fallback link: same match-in-query shape
+            // as Score Square, rendered by IsoGlassSquareView instead.
+            def = SnapDefinition(
+                id: "isoglass-square",
+                url: url,
+                title: "IsoGlass Square",
+                source: nil,
+                response: nil
+            )
         } else {
             def = await fetchRemote(url: url, identity: identity, parentCast: parentCast)
         }
@@ -1298,11 +1309,11 @@ enum SnapFetcher {
             let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
             if !ct.contains("text/html"), !ct.hasPrefix("image/"),
                let snap = try? JSONDecoder().decode(PublishedSnapJSON.self, from: data),
-               snap.type == "score-square", let m = snap.match,
+               snap.type == "score-square" || snap.type == "isoglass-square", let m = snap.match,
                let home = ClubRegistry.club(forCode: m.home),
                let away = ClubRegistry.club(forCode: m.away) {
                 let match = ScoreSquareMatch(home: home, away: away, creatorFID: m.creator)
-                return SnapDefinition(id: "score-square", url: url, title: "Score Square", source: nil, response: nil, scoreSquareMatch: match)
+                return SnapDefinition(id: snap.type, url: url, title: snap.type == "isoglass-square" ? "IsoGlass Square" : "Score Square", source: nil, response: nil, scoreSquareMatch: match)
             }
             if !ct.contains("text/html"), !ct.hasPrefix("image/"),
                let decoded = try? JSONDecoder().decode(SnapResponse.self, from: data),
@@ -1370,10 +1381,23 @@ enum SnapExamples {
         response: nil
     )
 
+    /// IsoGlass Square: the same 5x5 match game as Score Square,
+    /// rendered as an isometric glass board (IsoGlassSquareView).
+    /// Separate snap type and URL, so Score Square casts, state, and
+    /// rendering are untouched.
+    static let isoglassSquare = SnapDefinition(
+        id: "isoglass-square",
+        url: SnapDefinition.isoglassSquareURL,
+        title: "IsoGlass Square",
+        source: nil,
+        response: nil
+    )
+
     /// All examples the composer can offer. `runnable` is false for
     /// continuous snaps (they need a tick loop, not in v1).
     static let all: [(definition: SnapDefinition, runnable: Bool)] = [
         (scoreSquare, true),
+        (isoglassSquare, true),
     ]
 }
 
@@ -1455,6 +1479,8 @@ struct SnapCardView: View {
 
             if definition.id == "score-square" {
                 ScoreSquareView(snapID: definition.url.absoluteString, match: definition.scoreSquareMatch ?? ScoreSquareMatch.from(url: definition.url), parentCast: parentCast)
+            } else if definition.id == "isoglass-square" {
+                IsoGlassSquareView(snapID: definition.url.absoluteString, match: definition.scoreSquareMatch ?? ScoreSquareMatch.from(url: definition.url), parentCast: parentCast)
             } else if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 60)
@@ -1506,7 +1532,7 @@ struct SnapCardView: View {
     // MARK: Loading and pages
 
     private func load() async {
-        if definition.id == "score-square" {
+        if definition.id == "score-square" || definition.id == "isoglass-square" {
             isLoading = false
             return
         }

@@ -22,19 +22,22 @@ struct OnboardingView: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Sign into Hypersnap")
+                                    .font(.headline)
+                                    .foregroundStyle(Color.white)
                                 Text("Powered by Hyperpass. No seed phrase.")
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.white.opacity(0.85))
                             }
                         } icon: {
                             Image(systemName: "person.badge.key.fill")
                                 .foregroundStyle(Color.fwLime)
                         }
                     }
+                    .listRowBackground(Color.fwAccent)
                 } header: {
                     Text("Post, reply, like, and follow as yourself.")
                 } footer: {
-                    Text("New here? You will get your Hypersnap ID first, name and picture included, then connect Final Whistle with Face ID.")
+                    Text("New here? Get your Hypersnap ID first, name and picture included. Already have one? Use it and approve Final Whistle with Face ID. Your existing Farcaster ID counts.")
                 }
 
                 Section {
@@ -72,8 +75,8 @@ struct OnboardingView: View {
                         } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("I already have an account")
-                                    Text("A sign-in key from another device")
+                                    Text("Sign in with a sign-in key")
+                                    Text("64-character key from another device")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
@@ -242,7 +245,7 @@ private struct SignInView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.fwBackground)
-        .navigationTitle("I already have an account")
+        .navigationTitle("Sign in with a sign-in key")
         .navigationBarTitleDisplayMode(.inline)
     }
 

@@ -227,7 +227,7 @@ struct HyperpassSignInView: View {
             Text("Post, reply, like, and follow as yourself.")
                 .font(.headline)
                 .foregroundStyle(Color.fwText)
-            Text("Your Hypersnap ID works in Final Whistle and other apps. No seed phrase to type here.")
+            Text("Your Hypersnap ID works in Final Whistle and other apps. Your existing Farcaster ID counts. No seed phrase to type here.")
                 .font(.footnote)
                 .foregroundStyle(Color.fwMuted)
             Button {
@@ -239,7 +239,7 @@ struct HyperpassSignInView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Color.fwAccent)
-            Button("I already have one") {
+            Button("Use my existing ID") {
                 Task { await connect() }
             }
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -266,7 +266,7 @@ struct HyperpassSignInView: View {
             .buttonStyle(.borderedProminent)
             .tint(Color.fwAccent)
             .disabled(busy)
-            Button("I already have one") {
+            Button("Use my existing ID") {
                 Task { await connect() }
             }
             .frame(maxWidth: .infinity, minHeight: 44)

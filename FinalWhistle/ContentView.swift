@@ -302,8 +302,8 @@ struct ProfileView: View {
             List {
                 if identity.identities.isEmpty {
                     Section {
-                        Text("You are browsing without an account. The feed works, but posting, replies, likes, and recasts need a Hypersnap FID.")
-                        Button("Sign in or create a FID") {
+                        Text("You are browsing without an account. The feed works, but posting, replies, and likes need your Hypersnap ID.")
+                        Button("Get started") {
                             showingOnboarding = true
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -483,7 +483,7 @@ private struct AccountsView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             } footer: {
-                Text("Signing out only deactivates this account. Its custody key and signer stay in this phone's Keychain, so tap the account above to sign back in.")
+                Text("Signing out only deactivates this account. Tap the account above to sign back in.")
             }
         }
         .scrollContentBackground(.hidden)
@@ -686,6 +686,7 @@ private struct AuthorizationView: View {
     @EnvironmentObject private var identity: IdentityStore
     @State private var authorizeBusy = false
     @State private var authorizeError: String?
+    @State private var showingHyperpass = false
 
     var body: some View {
         List {
@@ -706,6 +707,10 @@ private struct AuthorizationView: View {
                         if let expires = identity.authorizationExpiresAt {
                             LabeledContent("Expires if unused", value: expires.formatted(date: .abbreviated, time: .omitted))
                         }
+                    } else if identity.record?.isHyperpass == true {
+                        Text("Final Whistle is not authorized to post as this account. Reconnect with Hyperpass to approve it again for 30 days.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     } else {
                         Text("Final Whistle is not authorized to post as this account. Authorizing makes a fresh signer for the app, good for a 30-day window that renews every time you post.")
                             .font(.footnote)
@@ -716,7 +721,9 @@ private struct AuthorizationView: View {
                         // in the title makes the Button overload ambiguous
                         // (String vs LocalizedStringKey) and the compiler
                         // cannot pick one.
-                        if identity.isAuthorized {
+                        if identity.record?.isHyperpass == true {
+                            Button("Reconnect with Hyperpass") { showingHyperpass = true }
+                        } else if identity.isAuthorized {
                             Button("Re-authorize") { Task { await authorizeApp() } }
                                 .disabled(authorizeBusy)
                         } else {
@@ -754,9 +761,15 @@ private struct AuthorizationView: View {
                     Text("The signer is a rolling 30-day window: it renews every time you post, reply, or like, and only expires after 30 days without use.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("The custody key and signer seed are stored only in this phone's Keychain. They are never logged or uploaded — the key is only shown when you ask to back it up.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    if record.isHyperpass {
+                        Text("Connected through Hyperpass. Your account key stays in Hyperpass; this phone holds only the approved signer in its Keychain.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("The custody key and signer seed are stored only in this phone's Keychain. They are never logged or uploaded. The key is only shown when you ask to back it up.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -764,6 +777,11 @@ private struct AuthorizationView: View {
         .background(Color.fwBackground)
         .navigationTitle("Authorization")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingHyperpass) {
+            NavigationStack {
+                HyperpassSignInView(onSignedIn: { showingHyperpass = false })
+            }
+        }
         .task {
             // Check the active account's authorization on the node when
             // the screen opens, so it shows the real status instead of

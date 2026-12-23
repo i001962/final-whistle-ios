@@ -506,4 +506,44 @@ final class FinalWhistleTests: XCTestCase {
         // The JPEG bytes themselves ride in the body, unescaped.
         XCTAssertTrue(body.contains(jpeg))
     }
+
+    // MARK: - Hyperpass
+
+    func testHyperpassRequestCarriesOnlyPublicKey() throws {
+        let request = HyperpassService.PairingRequest(
+            pubkey: String(repeating: "ab", count: 32),
+            app: "Final Whistle",
+            context: "Final Whistle iOS app",
+            scopes: HyperpassService.scopes,
+            durationDays: HyperpassService.durationDays
+        )
+        let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        XCTAssertTrue(json.contains("\"pubkey\""))
+        XCTAssertTrue(json.contains("\"durationDays\":30"))
+        XCTAssertFalse(json.lowercased().contains("custody"))
+        XCTAssertFalse(json.lowercased().contains("seed"))
+        XCTAssertFalse(json.lowercased().contains("private"))
+    }
+
+    func testHyperpassStatusDecodes() throws {
+        let status = try JSONDecoder().decode(
+            HyperpassService.PairingStatus.self,
+            from: Data("{\"status\":\"approved\",\"fid\":4294967310}".utf8)
+        )
+        XCTAssertEqual(status.status, "approved")
+        XCTAssertEqual(status.fid, 4294967310)
+    }
+
+    func testOldIdentityRecordStillDecodes() throws {
+        // Records saved before Hyperpass have no source or signer
+        // Keychain account. They must keep loading, keyed by custody.
+        let json = """
+        {"version":1,"fid":4163,"custodyAddress":"0xabc","signerPublicKeyHex":"00ff","createdAt":0}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let record = try decoder.decode(IdentityRecord.self, from: Data(json.utf8))
+        XCTAssertFalse(record.isHyperpass)
+        XCTAssertEqual(record.resolvedSignerKeychainAccount, "signer:abc")
+    }
 }

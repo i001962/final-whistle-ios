@@ -353,6 +353,22 @@ struct IdentityRecord: Codable {
     var signerExpiresAt: Date?
     var displayName: String? = nil
     var pfpURL: String? = nil
+    /// How this account arrived: "hyperpass" for a signer-only account
+    /// approved through Hyperpass, nil for accounts whose custody key
+    /// or signer seed was brought to this phone directly. Optional so
+    /// records saved before Hyperpass still decode.
+    var source: String? = nil
+    /// Keychain account holding the signer seed, when it is not the
+    /// custody-address account. Hyperpass signers are keyed by FID and
+    /// public key so they never collide with a custody account for the
+    /// same FID. Optional so old records still decode.
+    var signerKeychainAccount: String? = nil
+
+    var isHyperpass: Bool { source == "hyperpass" }
+
+    var resolvedSignerKeychainAccount: String {
+        signerKeychainAccount ?? KeychainStore.signerAccount(for: custodyAddress)
+    }
 
     /// What the account list shows: the display name when there is one,
     /// otherwise the FID fallback ("fid:<fid>").

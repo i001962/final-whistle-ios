@@ -198,6 +198,66 @@ final class IdentityStore: ObservableObject {
         markAuthorized(expiresAt: nil)
     }
 
+    // MARK: - Hyperpass
+
+    /// Add an account approved through Hyperpass. The signer was
+    /// generated in this app and only its public key was approved, so
+    /// this phone holds a signer only: no custody key, no seed phrase,
+    /// nothing to back up here. Verification is independent of the
+    /// approval response: the signer must be active for the FID on
+    /// the node before anything is saved.
+    func addHyperpassAccount(fid: UInt64, signerSeed: Data, signerPublicKey: Data) async throws {
+        isWorking = true
+        lastError = nil
+        defer { isWorking = false }
+        if let existing = identities.first(where: { $0.fid.value == fid }),
+           !existing.isHyperpass {
+            // Do not downgrade an account that already has custody on
+            // this phone into a signer-only record.
+            throw IdentityError.alreadyOnPhone
+        }
+        status = "Checking your account…"
+        let user = try await FeedService.user(fid: FID(fid))
+        guard user.fid.value == fid else { throw IdentityError.fidMismatch }
+        status = "Verifying sign-in…"
+        var active = false
+        for _ in 0..<15 {
+            if (try? await HypersnapClient.signerIsActive(fid: fid, signerPublicKey: signerPublicKey)) == true {
+                active = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        guard active else { throw IdentityError.signerNotActive }
+        let keychainAccount = "hyperpass:\(fid):\(signerPublicKey.hexString.prefix(16))"
+        let oldAccount = identities.first(where: { $0.fid.value == fid })?.resolvedSignerKeychainAccount
+        try KeychainStore.save(signerSeed, account: keychainAccount)
+        let newRecord = IdentityRecord(
+            fid: FID(fid),
+            custodyAddress: user.custodyAddress ?? "",
+            signerPublicKeyHex: signerPublicKey.hexString,
+            createdAt: identities.first(where: { $0.fid.value == fid })?.createdAt ?? Date(),
+            signerExpiresAt: Date().addingTimeInterval(30 * 24 * 60 * 60),
+            displayName: user.displayName,
+            pfpURL: user.pfpURL?.absoluteString,
+            source: "hyperpass",
+            signerKeychainAccount: keychainAccount
+        )
+        upsertIdentity(newRecord, makeActive: true)
+        do {
+            try saveLibrary()
+        } catch {
+            KeychainStore.delete(account: keychainAccount)
+            throw error
+        }
+        if let oldAccount, oldAccount != keychainAccount {
+            KeychainStore.delete(account: oldAccount)
+        }
+        self.profile = user
+        status = ""
+        markAuthorized(expiresAt: newRecord.signerExpiresAt)
+    }
+
     // MARK: - Bring your FID with the custody (recovery) key
 
     /// Bring an existing FID with its custody private key — the recovery
@@ -452,7 +512,7 @@ final class IdentityStore: ObservableObject {
         return currentUserNonce + 1
     }
 
-    private func renewSigner(fid: UInt64, custodyAddress: String, custodyKey: Data) async throws -> (seed: Data, publicKeyHex: String) {
+    private func renewSigner(fid: UInt64, custodyAddress: String, custodyKey: Data, signerKeychainAccount: String? = nil) async throws -> (seed: Data, publicKeyHex: String) {
         // `guard let _ =` pins the failable Data.init?(hex:) — a bare
         // Data(hex:) is ambiguous with a non-failable hex init in the
         // module (CryptoSwift), and the compiler cannot pick one.
@@ -464,7 +524,7 @@ final class IdentityStore: ObservableObject {
             custodyAddress: custodyAddress, signerPublicKey: signer.publicKey, signer: signer,
             nonce: Self.nextKeyAddNonce(currentUserNonce: info.currentUserNonce)
         )
-        try KeychainStore.save(signer.seed, account: KeychainStore.signerAccount(for: custodyAddress))
+        try KeychainStore.save(signer.seed, account: signerKeychainAccount ?? KeychainStore.signerAccount(for: custodyAddress))
         return (signer.seed, signer.publicKey.hexString)
     }
 
@@ -484,20 +544,28 @@ final class IdentityStore: ObservableObject {
         // passcode (it is gated by user presence). A signer-only account
         // has no custody key here, so the app asks explicitly instead.
         var custodyKey: Data?
-        do {
-            custodyKey = try KeychainStore.load(
-                account: KeychainStore.custodyAccount(for: target.custodyAddress),
-                prompt: "Unlock to switch accounts"
-            )
-        } catch KeychainStore.KeychainError.notFound {
+        if target.isHyperpass {
+            // Signer-only by design: custody is in Hyperpass, never
+            // here, even if an old custody key for this address is
+            // still in the Keychain from another record.
             custodyKey = nil
             try await authenticate(reason: "Unlock to switch accounts")
+        } else {
+            do {
+                custodyKey = try KeychainStore.load(
+                    account: KeychainStore.custodyAccount(for: target.custodyAddress),
+                    prompt: "Unlock to switch accounts"
+                )
+            } catch KeychainStore.KeychainError.notFound {
+                custodyKey = nil
+                try await authenticate(reason: "Unlock to switch accounts")
+            }
         }
         // 2. Is the stored signer still active?
         status = "Checking the signer…"
         var signerPublicKeyHex = target.signerPublicKeyHex
         var signerOK = false
-        if let seed = try? KeychainStore.load(account: KeychainStore.signerAccount(for: target.custodyAddress)),
+        if let seed = try? KeychainStore.load(account: target.resolvedSignerKeychainAccount),
            let publicKey = Data(hex: signerPublicKeyHex),
            (try? await HypersnapClient.signerIsActive(fid: fid, signerPublicKey: publicKey)) == true {
             _ = seed
@@ -506,11 +574,14 @@ final class IdentityStore: ObservableObject {
         // 3. If the signer is gone (30 days without use), make a fresh one
         // from the custody key.
         if !signerOK {
+            if target.isHyperpass {
+                throw IdentityError.hyperpassReconnect
+            }
             guard let custodyKey else {
                 throw IdentityError.signerNotActive
             }
             status = "Making a fresh signer…"
-            let renewed = try await renewSigner(fid: fid, custodyAddress: target.custodyAddress, custodyKey: custodyKey)
+            let renewed = try await renewSigner(fid: fid, custodyAddress: target.custodyAddress, custodyKey: custodyKey, signerKeychainAccount: target.resolvedSignerKeychainAccount)
             signerPublicKeyHex = renewed.publicKeyHex
         }
         // 4. Activate. The keys stay in the Keychain; only the active
@@ -600,6 +671,9 @@ final class IdentityStore: ObservableObject {
     /// FID, no custody key) cannot be authorized here.
     func authorizeApp() async throws {
         guard let record else { throw IdentityError.notSignedIn }
+        if record.isHyperpass {
+            throw IdentityError.hyperpassReconnect
+        }
         isWorking = true
         lastError = nil
         defer { isWorking = false }
@@ -614,7 +688,7 @@ final class IdentityStore: ObservableObject {
             throw IdentityError.noCustodyKey
         }
         status = "Authorizing Final Whistle…"
-        let renewed = try await renewSigner(fid: record.fid.value, custodyAddress: record.custodyAddress, custodyKey: custodyKey)
+        let renewed = try await renewSigner(fid: record.fid.value, custodyAddress: record.custodyAddress, custodyKey: custodyKey, signerKeychainAccount: record.resolvedSignerKeychainAccount)
         var updated = record
         updated.signerPublicKeyHex = renewed.publicKeyHex
         updated.signerExpiresAt = Date().addingTimeInterval(30 * 24 * 3600)
@@ -628,7 +702,7 @@ final class IdentityStore: ObservableObject {
 
     private func signerSeed() throws -> Data {
         guard let record else { throw IdentityError.notSignedIn }
-        return try KeychainStore.load(account: KeychainStore.signerAccount(for: record.custodyAddress))
+        return try KeychainStore.load(account: record.resolvedSignerKeychainAccount)
     }
 
     /// The custody private key as 0x-prefixed hex, for backup. This is
@@ -641,6 +715,9 @@ final class IdentityStore: ObservableObject {
     /// here.
     func custodyPrivateKeyHex() throws -> String {
         guard let record else { throw IdentityError.notSignedIn }
+        if record.isHyperpass {
+            throw IdentityError.noCustodyKey
+        }
         let key = try KeychainStore.load(
             account: KeychainStore.custodyAccount(for: record.custodyAddress),
             prompt: "Unlock to show the recovery key"
@@ -926,6 +1003,8 @@ final class IdentityStore: ObservableObject {
         case authenticationUnavailable
         case authenticationCancelled
         case authenticationFailed
+        case alreadyOnPhone
+        case hyperpassReconnect
 
         var errorDescription: String? {
             switch self {
@@ -944,6 +1023,8 @@ final class IdentityStore: ObservableObject {
             case .authenticationUnavailable: return "This phone cannot ask for Face ID or a passcode right now."
             case .authenticationCancelled: return "Unlock was cancelled."
             case .authenticationFailed: return "Unlock failed. Try again."
+            case .alreadyOnPhone: return "This account is already on this phone. Switch to it from Accounts."
+            case .hyperpassReconnect: return "Reconnect with Hyperpass to keep posting as this account."
             }
         }
     }

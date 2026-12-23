@@ -1,16 +1,13 @@
 import SwiftUI
 
-/// Add-account screen, reached from Account. A hub, like the Account
-/// panel: one row per way in, each opening a focused screen, instead of
-/// all four forms stacked at once. Four ways in: sign in with a seed
-/// phrase from Warpcast or another wallet (12 or 24 words, the path
-/// most existing Farcaster users have), sign in with your recovery key
-/// (account ID + custody private key — a fresh sign-in key is made for
-/// this phone), sign in with a sign-in key from another device
-/// (account ID + signer seed), or create a free new account on this
-/// phone. The account joins the ones already on this phone and becomes
-/// the active one. The feed itself needs no identity at all, so this
-/// screen never blocks opening the app.
+/// Add-account screen, reached from Account. One primary way in:
+/// Sign into Hypersnap, powered by Hyperpass, with no seed phrase and
+/// no custody key in this app. Everything else is behind Other ways,
+/// for accounts that already live outside Hyperpass: seed phrase,
+/// recovery key, sign-in key from another device, or create a free
+/// new account on this phone. The account joins the ones already on
+/// this phone and becomes the active one. The feed itself needs no
+/// identity at all, so this screen never blocks opening the app.
 struct OnboardingView: View {
     @EnvironmentObject private var identity: IdentityStore
     @Environment(\.dismiss) private var dismiss
@@ -20,63 +17,85 @@ struct OnboardingView: View {
             List {
                 Section {
                     NavigationLink {
-                        SeedPhraseSignInView(onSignedIn: { dismiss() })
+                        HyperpassSignInView(onSignedIn: { dismiss() })
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Sign in with a seed phrase")
-                                Text("12 or 24 words from Warpcast or another wallet")
+                                Text("Sign into Hypersnap")
+                                Text("Powered by Hyperpass. No seed phrase.")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
                         } icon: {
-                            Image(systemName: "list.bullet.rectangle")
-                        }
-                    }
-                    NavigationLink {
-                        RecoverySignInView(onSignedIn: { dismiss() })
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Sign in with your recovery key")
-                                Text("Use the private key you backed up")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "key")
-                        }
-                    }
-                    NavigationLink {
-                        SignInView(onSignedIn: { dismiss() })
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("I already have an account")
-                                Text("A sign-in key from another device")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "person.badge.key")
-                        }
-                    }
-                    NavigationLink {
-                        CreateAccountView(onSignedIn: { dismiss() })
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Create a new account")
-                                Text("Free, made on this phone")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "plus.circle")
+                            Image(systemName: "person.badge.key.fill")
+                                .foregroundStyle(Color.fwLime)
                         }
                     }
                 } header: {
-                    Text("Add an account you already have, or create a new one. It joins the accounts already on this phone.")
+                    Text("Post, reply, like, and follow as yourself.")
+                } footer: {
+                    Text("New here? You will get your Hypersnap ID first, name and picture included, then connect Final Whistle with Face ID.")
+                }
+
+                Section {
+                    DisclosureGroup("Other ways") {
+                        NavigationLink {
+                            SeedPhraseSignInView(onSignedIn: { dismiss() })
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Sign in with a seed phrase")
+                                    Text("12 or 24 words from Warpcast or another wallet")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "list.bullet.rectangle")
+                            }
+                        }
+                        NavigationLink {
+                            RecoverySignInView(onSignedIn: { dismiss() })
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Sign in with your recovery key")
+                                    Text("Use the private key you backed up")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "key")
+                            }
+                        }
+                        NavigationLink {
+                            SignInView(onSignedIn: { dismiss() })
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("I already have an account")
+                                    Text("A sign-in key from another device")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "person.badge.key")
+                            }
+                        }
+                        NavigationLink {
+                            CreateAccountView(onSignedIn: { dismiss() })
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Create a new account")
+                                    Text("Free, made on this phone")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "plus.circle")
+                            }
+                        }
+                    }
                 }
 
                 Section {
@@ -91,10 +110,6 @@ struct OnboardingView: View {
             .navigationTitle("Add account")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // The header needs a way out: without this, the only
-                // dismiss paths are the button at the bottom of the
-                // list or a swipe-down, and the header has no
-                // tappable affordance at all.
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }

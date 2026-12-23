@@ -1,0 +1,437 @@
+import AuthenticationServices
+import SwiftUI
+import UIKit
+
+/// Sign into Hypersnap, powered by Hyperpass.
+///
+/// The handoff is deliberately narrow. Final Whistle generates a fresh
+/// Ed25519 signer on this phone and sends Hyperpass only its public key.
+/// The user approves that public key in the system browser sheet, where
+/// their synced passkey unlocks custody on the Hyperpass origin. Custody
+/// signs KEY_ADD only. No custody key, seed phrase, backup, or signer
+/// seed ever enters or leaves this app in the wrong direction: the
+/// private signer seed is generated here, stays in the Keychain, and
+/// only the approval and FID come back.
+///
+/// New users get their ID first, in Hyperpass, where profile name and
+/// picture come before anything else. That step is separate from the
+/// pairing request on purpose: pairing requests expire in five minutes,
+/// and the approval panel is for approving, not for creating an ID.
+/// Once the ID exists, connecting Final Whistle is one approval.
+enum HyperpassService {
+    static let origin = URL(string: "https://hyperpass.castrater.xyz")!
+    static let scopes = [
+        "cast.publish", "cast.remove",
+        "reaction.like", "reaction.remove",
+        "link.follow", "link.unfollow",
+        "profile.update",
+    ]
+    static let durationDays = 30
+
+    struct PairingRequest: Encodable {
+        let pubkey: String
+        let app: String
+        let context: String
+        let scopes: [String]
+        let durationDays: Int
+    }
+
+    struct PairingCreated: Decodable {
+        let id: String
+        let approveUrl: String
+        let expires: Double?
+    }
+
+    struct PairingStatus: Decodable {
+        let status: String
+        let fid: UInt64?
+    }
+
+    enum ServiceError: Error, LocalizedError {
+        case badResponse
+        case http(Int)
+        case denied
+        case expired
+        case cancelled
+        case freshSigner
+
+        var errorDescription: String? {
+            switch self {
+            case .badResponse:
+                return "Hyperpass sent a response Final Whistle could not read. Try again."
+            case .http(let code):
+                return "Hyperpass could not start sign-in (error \(code)). Try again in a minute."
+            case .denied:
+                return "Nothing was granted. You can try again when you are ready."
+            case .expired:
+                return "That approval expired before it finished. Try again."
+            case .cancelled:
+                return "Sign-in was cancelled. Nothing was granted."
+            case .freshSigner:
+                return "That signer belongs to another account. Try again and Final Whistle will make a fresh one."
+            }
+        }
+    }
+
+    static func createRequest(signerPublicKeyHex: String) async throws -> PairingCreated {
+        let body = PairingRequest(
+            pubkey: signerPublicKeyHex,
+            app: "Final Whistle",
+            // Plain context, not a URL: a URL context makes Hyperpass
+            // redirect the sheet there after approval. The app polls
+            // and dismisses the sheet itself instead.
+            context: "Final Whistle iOS app",
+            scopes: scopes,
+            durationDays: durationDays
+        )
+        var request = URLRequest(url: origin.appendingPathComponent("api/pairing-signer/request"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("FinalWhistle-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        request.httpBody = try JSONEncoder().encode(body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ServiceError.badResponse }
+        guard (200...299).contains(http.statusCode) else { throw ServiceError.http(http.statusCode) }
+        let created = try JSONDecoder().decode(PairingCreated.self, from: data)
+        guard let approve = URL(string: created.approveUrl),
+              approve.scheme == "https",
+              approve.host == origin.host else {
+            throw ServiceError.badResponse
+        }
+        return created
+    }
+
+    static func status(id: String) async throws -> PairingStatus {
+        var request = URLRequest(
+            url: origin.appendingPathComponent("api/pairing-signer/\(id)")
+        )
+        request.timeoutInterval = 20
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("FinalWhistle-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ServiceError.badResponse }
+        guard (200...299).contains(http.statusCode) else { throw ServiceError.http(http.statusCode) }
+        return try JSONDecoder().decode(PairingStatus.self, from: data)
+    }
+}
+
+/// The system browser sheet. This is the Apple-native surface for a
+/// passkey: Safari-backed, so the synced iCloud Keychain passkey for
+/// Hyperpass works with Face ID, and the app never sees the passkey,
+/// the custody key, or anything typed in the sheet. A WKWebView would
+/// break passkeys and trap the user in an in-app browser, so it is
+/// never used for sign-in.
+@MainActor
+final class HyperpassWebSession: NSObject, ASWebAuthenticationPresentationContextProviding {
+    private var session: ASWebAuthenticationSession?
+    private var programmaticCancel = false
+    private(set) var finished = false
+    private(set) var userCancelled = false
+
+    func start(url: URL) {
+        finished = false
+        userCancelled = false
+        programmaticCancel = false
+        let session = ASWebAuthenticationSession(
+            url: url,
+            callback: .customScheme("finalwhistle")
+        ) { [weak self] _, error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.finished = true
+                if !self.programmaticCancel, error != nil {
+                    self.userCancelled = true
+                }
+            }
+        }
+        session.presentationContextProvider = self
+        // Not ephemeral: the Hyperpass session and the synced passkey
+        // must survive from getting an ID to approving Final Whistle.
+        session.prefersEphemeralWebBrowserSession = false
+        self.session = session
+        if !session.start() {
+            finished = true
+            userCancelled = true
+        }
+    }
+
+    /// Dismiss because the app already knows the outcome from polling.
+    func dismiss() {
+        programmaticCancel = true
+        session?.cancel()
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            if let window = scene.windows.first(where: { $0.isKeyWindow }) {
+                return window
+            }
+        }
+        return scenes.first?.windows.first ?? UIWindow()
+    }
+}
+
+/// One thing at a time. The user never sees a FID, a signer, a scope
+/// list, or a key. They see: get an ID, connect Final Whistle, done.
+/// Completed steps disappear instead of stacking up as forms.
+struct HyperpassSignInView: View {
+    @EnvironmentObject private var identity: IdentityStore
+    let onSignedIn: () -> Void
+
+    enum Step {
+        case choose
+        case getID
+        case connectReady
+        case connecting
+        case done
+    }
+
+    @State private var step: Step = .choose
+    @State private var busy = false
+    @State private var statusText = ""
+    @State private var errorText: String?
+    @State private var webSession = HyperpassWebSession()
+
+    var body: some View {
+        Form {
+            switch step {
+            case .choose:
+                chooseSection
+            case .getID:
+                getIDSection
+            case .connectReady:
+                connectReadySection
+            case .connecting:
+                connectingSection
+            case .done:
+                doneSection
+            }
+            if let errorText {
+                Section {
+                    Text(errorText)
+                        .font(.footnote)
+                        .foregroundStyle(Color.fwAccent)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.fwBackground)
+        .navigationTitle("Sign in")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var chooseSection: some View {
+        Section {
+            Text("Post, reply, like, and follow as yourself.")
+                .font(.headline)
+                .foregroundStyle(Color.fwText)
+            Text("Your Hypersnap ID works in Final Whistle and other apps. No seed phrase to type here.")
+                .font(.footnote)
+                .foregroundStyle(Color.fwMuted)
+            Button {
+                errorText = nil
+                step = .getID
+            } label: {
+                Text("Get my Hypersnap ID")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.fwAccent)
+            Button("I already have one") {
+                Task { await connect() }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .disabled(busy)
+        } footer: {
+            Text("Sign into Hypersnap, powered by Hyperpass.")
+        }
+    }
+
+    private var getIDSection: some View {
+        Section {
+            Text("First, your name and picture.")
+                .font(.headline)
+                .foregroundStyle(Color.fwText)
+            Text("Hyperpass will ask for a display name and picture, then set up your passkey with Face ID. Save your backup if it asks. Final Whistle never sees any of that.")
+                .font(.footnote)
+                .foregroundStyle(Color.fwMuted)
+            Button {
+                Task { await getID() }
+            } label: {
+                Text("Continue")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.fwAccent)
+            .disabled(busy)
+            Button("I already have one") {
+                Task { await connect() }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .disabled(busy)
+        }
+    }
+
+    private var connectReadySection: some View {
+        Section {
+            Text("Now connect Final Whistle.")
+                .font(.headline)
+                .foregroundStyle(Color.fwText)
+            Text("Approve once with Face ID. Final Whistle can then post, like, follow, and update your profile for 30 days. Revoke anytime in Hyperpass.")
+                .font(.footnote)
+                .foregroundStyle(Color.fwMuted)
+            Button {
+                Task { await connect() }
+            } label: {
+                Text("Connect Final Whistle")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.fwAccent)
+            .disabled(busy)
+            Button("I still need to finish getting my ID") {
+                errorText = nil
+                step = .getID
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .disabled(busy)
+        }
+    }
+
+    private var connectingSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(statusText.isEmpty ? "Waiting for approval…" : statusText)
+                    .foregroundStyle(Color.fwText)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            Text("Approve in the sheet above. This screen finishes on its own.")
+                .font(.footnote)
+                .foregroundStyle(Color.fwMuted)
+        }
+    }
+
+    private var doneSection: some View {
+        Section {
+            Text("You're in.")
+                .font(.headline)
+                .foregroundStyle(Color.fwText)
+            if let name = identity.profile?.displayName ?? identity.record?.displayName {
+                Text("Posting as \(name).")
+                    .font(.footnote)
+                    .foregroundStyle(Color.fwMuted)
+            }
+            Button {
+                onSignedIn()
+            } label: {
+                Text("Start posting")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.fwAccent)
+        }
+    }
+
+    /// Open Hyperpass to create the ID. The app cannot see inside the
+    /// sheet, so when it closes the flow moves to the one next step
+    /// and offers a way back if the ID is not finished yet.
+    private func getID() async {
+        guard !busy else { return }
+        busy = true
+        errorText = nil
+        defer { busy = false }
+        webSession.start(url: HyperpassService.origin.appendingPathComponent("auth"))
+        while !webSession.finished && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        step = .connectReady
+    }
+
+    private func connect() async {
+        guard !busy else { return }
+        busy = true
+        errorText = nil
+        step = .connecting
+        statusText = "Preparing sign-in…"
+        defer { busy = false }
+        do {
+            // One automatic retry with a fresh signer: Hyperpass says
+            // fresh-signer when the first public key was claimed by a
+            // different account during approval.
+            for attempt in 0..<2 {
+                do {
+                    try await connectOnce()
+                    step = .done
+                    return
+                } catch HyperpassService.ServiceError.freshSigner where attempt == 0 {
+                    statusText = "Making a fresh sign-in key…"
+                    continue
+                }
+            }
+        } catch {
+            errorText = error.localizedDescription
+            step = .connectReady
+        }
+    }
+
+    private func connectOnce() async throws {
+        let signer = Ed25519Signer()
+        let created = try await HyperpassService.createRequest(
+            signerPublicKeyHex: signer.publicKey.hexString
+        )
+        guard let approveURL = URL(string: created.approveUrl) else {
+            throw HyperpassService.ServiceError.badResponse
+        }
+        statusText = "Approve with Face ID…"
+        webSession.start(url: approveURL)
+        // Poll while the sheet is open. Approved is only reported by
+        // Hyperpass after the signer is live, and the app verifies it
+        // again on the node before saving anything.
+        let deadline = Date().addingTimeInterval(5 * 60)
+        while Date() < deadline {
+            if webSession.finished && webSession.userCancelled {
+                throw HyperpassService.ServiceError.cancelled
+            }
+            let status: HyperpassService.PairingStatus
+            do {
+                status = try await HyperpassService.status(id: created.id)
+            } catch {
+                // A dropped poll must not kill an approval the user
+                // is completing in the sheet. Keep waiting.
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                continue
+            }
+            switch status.status {
+            case "approved":
+                guard let fid = status.fid else {
+                    throw HyperpassService.ServiceError.badResponse
+                }
+                webSession.dismiss()
+                statusText = "Finishing sign-in…"
+                try await identity.addHyperpassAccount(
+                    fid: fid,
+                    signerSeed: signer.seed,
+                    signerPublicKey: signer.publicKey
+                )
+                return
+            case "denied":
+                webSession.dismiss()
+                throw HyperpassService.ServiceError.denied
+            case "expired":
+                webSession.dismiss()
+                throw HyperpassService.ServiceError.expired
+            case "fresh-signer":
+                webSession.dismiss()
+                throw HyperpassService.ServiceError.freshSigner
+            default:
+                break
+            }
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        webSession.dismiss()
+        throw HyperpassService.ServiceError.expired
+    }
+}

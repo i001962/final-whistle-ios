@@ -206,6 +206,27 @@ final class IdentityStore: ObservableObject {
     /// nothing to back up here. Verification is independent of the
     /// approval response: the signer must be active for the FID on
     /// the node before anything is saved.
+    /// The signer Final Whistle asks Hyperpass to approve. Persisted
+    /// before the request so a retry reuses the same public key:
+    /// Hypersnap rate-limits KEY_ADD to about one per minute per FID,
+    /// and Hyperpass skips KEY_ADD entirely when the requested key is
+    /// already live. A fresh key on every attempt walks straight into
+    /// that limit. Cleared when the account is added, or rotated when
+    /// Hyperpass says the key belongs to another account.
+    func pendingHyperpassSigner(rotate: Bool = false) throws -> Ed25519Signer {
+        let account = "hyperpass:pending"
+        if rotate {
+            KeychainStore.delete(account: account)
+        }
+        if let seed = try? KeychainStore.load(account: account),
+           let signer = try? Ed25519Signer(seed: seed) {
+            return signer
+        }
+        let signer = Ed25519Signer()
+        try KeychainStore.save(signer.seed, account: account)
+        return signer
+    }
+
     func addHyperpassAccount(fid: UInt64, signerSeed: Data, signerPublicKey: Data) async throws {
         isWorking = true
         lastError = nil
@@ -255,6 +276,7 @@ final class IdentityStore: ObservableObject {
         }
         self.profile = user
         status = ""
+        KeychainStore.delete(account: "hyperpass:pending")
         markAuthorized(expiresAt: newRecord.signerExpiresAt)
     }
 

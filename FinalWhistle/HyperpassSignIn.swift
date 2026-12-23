@@ -363,7 +363,7 @@ struct HyperpassSignInView: View {
             // different account during approval.
             for attempt in 0..<2 {
                 do {
-                    try await connectOnce()
+                    try await connectOnce(rotateSigner: attempt > 0)
                     step = .done
                     return
                 } catch HyperpassService.ServiceError.freshSigner where attempt == 0 {
@@ -377,8 +377,8 @@ struct HyperpassSignInView: View {
         }
     }
 
-    private func connectOnce() async throws {
-        let signer = Ed25519Signer()
+    private func connectOnce(rotateSigner: Bool) async throws {
+        let signer = try identity.pendingHyperpassSigner(rotate: rotateSigner)
         let created = try await HyperpassService.createRequest(
             signerPublicKeyHex: signer.publicKey.hexString
         )

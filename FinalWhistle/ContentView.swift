@@ -374,6 +374,22 @@ struct ProfileView: View {
                             }
                         }
                     }
+                } else {
+                    // Signed out, but accounts are saved on this phone.
+                    // This branch must exist: without it the panel is
+                    // an empty list and there is no way back in.
+                    Section {
+                        Text("You are signed out. Tap an account to sign back in.")
+                        NavigationLink {
+                            AccountsView()
+                        } label: {
+                            Label("Accounts", systemImage: "person.2.circle")
+                        }
+                        Button("Add account") {
+                            showingOnboarding = true
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)

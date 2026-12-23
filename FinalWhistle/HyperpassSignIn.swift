@@ -252,19 +252,19 @@ struct HyperpassSignInView: View {
                 .font(.footnote)
                 .foregroundStyle(Color.fwMuted)
             Button {
-                errorText = nil
-                step = .getID
+                Task { await connect() }
             } label: {
-                Text("Get my Hypersnap ID")
+                Text("Use my Hypersnap ID")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .tint(Color.fwAccent)
-            Button("Use my existing ID") {
-                Task { await connect() }
+            .disabled(busy)
+            Button("Create my Hypersnap ID") {
+                errorText = nil
+                step = .getID
             }
             .frame(maxWidth: .infinity, minHeight: 44)
-            .disabled(busy)
         } footer: {
             Text("Sign into Hypersnap, powered by Hyperpass.")
         }
@@ -287,7 +287,7 @@ struct HyperpassSignInView: View {
             .buttonStyle(.borderedProminent)
             .tint(Color.fwAccent)
             .disabled(busy)
-            Button("Use my existing ID") {
+            Button("Use my Hypersnap ID") {
                 Task { await connect() }
             }
             .frame(maxWidth: .infinity, minHeight: 44)

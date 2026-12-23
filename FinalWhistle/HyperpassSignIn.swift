@@ -187,8 +187,11 @@ final class HyperpassWebSession: NSObject, ASWebAuthenticationPresentationContex
                 return window
             }
         }
-        return scenes.first?.windows.first ?? UIWindow()
-    }
+        // The user just tapped Connect in the foreground app, so a
+        // window scene exists. UIWindow() with no scene is deprecated
+        // in iOS 26.
+        let scene = scenes.first!
+        return scene.windows.first ?? UIWindow(windowScene: scene)
 }
 
 /// One thing at a time. The user never sees a FID, a signer, a scope

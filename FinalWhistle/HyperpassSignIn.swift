@@ -192,6 +192,7 @@ final class HyperpassWebSession: NSObject, ASWebAuthenticationPresentationContex
         // in iOS 26.
         let scene = scenes.first!
         return scene.windows.first ?? UIWindow(windowScene: scene)
+    }
 }
 
 /// One thing at a time. The user never sees a FID, a signer, a scope

@@ -528,7 +528,7 @@ final class FinalWhistleTests: XCTestCase {
     func testHyperpassStatusDecodes() throws {
         let status = try JSONDecoder().decode(
             HyperpassService.PairingStatus.self,
-            from: Data("{\"status\":\"approved\",\"fid\":4294967310}".utf8)
+            from: Data("{\"status\":\"approved\",\"fid\":\"4294967310\"}".utf8)
         )
         XCTAssertEqual(status.status, "approved")
         XCTAssertEqual(status.fid, 4294967310)

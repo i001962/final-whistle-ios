@@ -45,6 +45,24 @@ enum HyperpassService {
     struct PairingStatus: Decodable {
         let status: String
         let fid: UInt64?
+
+        enum CodingKeys: String, CodingKey { case status, fid }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            status = try container.decode(String.self, forKey: .status)
+            // The pairing server stores fid as a string. Accept both
+            // shapes: decoding only a number made every approved
+            // response throw, and the poll swallowed it forever, so
+            // the sheet never returned to the app.
+            if let number = try? container.decodeIfPresent(UInt64.self, forKey: .fid) {
+                fid = number
+            } else if let text = try? container.decodeIfPresent(String.self, forKey: .fid) {
+                fid = UInt64(text)
+            } else {
+                fid = nil
+            }
+        }
     }
 
     enum ServiceError: Error, LocalizedError {
@@ -391,6 +409,7 @@ struct HyperpassSignInView: View {
         // Hyperpass after the signer is live, and the app verifies it
         // again on the node before saving anything.
         let deadline = Date().addingTimeInterval(5 * 60)
+        var pollErrors = 0
         while Date() < deadline {
             if webSession.finished && webSession.userCancelled {
                 throw HyperpassService.ServiceError.cancelled
@@ -400,10 +419,18 @@ struct HyperpassSignInView: View {
                 status = try await HyperpassService.status(id: created.id)
             } catch {
                 // A dropped poll must not kill an approval the user
-                // is completing in the sheet. Keep waiting.
+                // is completing in the sheet. Keep waiting, but a
+                // response that never decodes must surface, not spin
+                // until expiry with the sheet stuck open.
+                pollErrors += 1
+                if pollErrors > 5 {
+                    webSession.dismiss()
+                    throw error
+                }
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 continue
             }
+            pollErrors = 0
             switch status.status {
             case "approved":
                 guard let fid = status.fid else {

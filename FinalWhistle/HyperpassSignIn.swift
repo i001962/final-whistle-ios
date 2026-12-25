@@ -148,7 +148,12 @@ enum HyperpassService {
             throw ServiceError.rateLimited(max(wait, 5))
         }
         guard (200...299).contains(http.statusCode) else { throw ServiceError.http(http.statusCode) }
-        let created = try JSONDecoder().decode(PairingCreated.self, from: data)
+        let created: PairingCreated
+        do {
+            created = try JSONDecoder().decode(PairingCreated.self, from: data)
+        } catch {
+            throw ServiceError.badResponse
+        }
         guard let approve = URL(string: created.approveUrl),
               approve.scheme == "https",
               approve.host == origin.host else {
@@ -160,7 +165,7 @@ enum HyperpassService {
         defaults.set(created.approveUrl, forKey: "hyperpassPairingApproveUrl")
         // Server expires is epoch milliseconds. Cache a little short
         // of it so a reused request is never already dead.
-        defaults.set((created.expires ?? 0) / 1000 - 15, forKey: "hyperpassPairingExpires")
+        defaults.set(min((created.expires ?? 0) / 1000 - 15, Date().timeIntervalSince1970 + 240), forKey: "hyperpassPairingExpires")
         return created
     }
 
@@ -174,7 +179,11 @@ enum HyperpassService {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServiceError.badResponse }
         guard (200...299).contains(http.statusCode) else { throw ServiceError.http(http.statusCode) }
-        return try JSONDecoder().decode(PairingStatus.self, from: data)
+        do {
+            return try JSONDecoder().decode(PairingStatus.self, from: data)
+        } catch {
+            throw ServiceError.badResponse
+        }
     }
 }
 
@@ -357,9 +366,9 @@ struct HyperpassSignInView: View {
             .buttonStyle(.borderedProminent)
             .tint(Color.fwAccent)
             .disabled(busy)
-            Button("I still need to finish getting my ID") {
+            Button("Back") {
                 errorText = nil
-                step = .getID
+                step = .choose
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .disabled(busy)
@@ -438,7 +447,9 @@ struct HyperpassSignInView: View {
                 }
             }
         } catch {
-            errorText = error.localizedDescription
+            errorText = error is DecodingError
+                ? "Hyperpass sent a response Final Whistle could not read. Nothing was granted. Try again."
+                : error.localizedDescription
             step = .connectReady
         }
     }

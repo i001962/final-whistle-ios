@@ -37,6 +37,17 @@ struct FID: Codable, Hashable, Equatable, CustomStringConvertible {
     var isNative: Bool { value >= 4_294_967_296 }
 }
 
+/// pfp_url can carry characters URL decoding rejects outright
+/// (semicolons and friends in CDN crop params), which killed the
+/// whole user decode at sign-in. Take the string, then make a URL
+/// leniently. A bad picture URL must never block anything.
+func lenientURL(_ raw: String?) -> URL? {
+    guard let raw else { return nil }
+    return URL(string: raw)
+        ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+            .flatMap { URL(string: $0) }
+}
+
 // MARK: - Casts (public HTTP reads)
 
 struct CastAuthor: Codable, Hashable {
@@ -67,16 +78,7 @@ struct CastAuthor: Codable, Hashable {
         fid = try container.decode(FID.self, forKey: .fid)
         username = try container.decodeIfPresent(String.self, forKey: .username)
         displayName = try container.decodeIfPresent(String.self, forKey: .displayName)
-        // pfp_url can carry characters URL decoding rejects outright
-            // (semicolons and friends in CDN crop params), which killed
-            // the whole user decode. Take the string, then make a URL
-            // leniently. A bad picture URL must never block sign-in.
-            pfpURL = try container.decodeIfPresent(String.self, forKey: .pfpURL)
-                .flatMap { raw in
-                    URL(string: raw)
-                        ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
-                            .flatMap { URL(string: $0) }
-                }
+        pfpURL = lenientURL(try container.decodeIfPresent(String.self, forKey: .pfpURL))
         bio = try container.decodeIfPresent(Profile.self, forKey: .profile)?.bio?.text
         followerCount = try container.decodeIfPresent(Int.self, forKey: .followerCount)
         followingCount = try container.decodeIfPresent(Int.self, forKey: .followingCount)
@@ -331,16 +333,7 @@ struct UserResponse: Decodable {
             fid = try container.decode(FID.self, forKey: .fid)
             username = try container.decodeIfPresent(String.self, forKey: .username)
             displayName = try container.decodeIfPresent(String.self, forKey: .displayName)
-            // pfp_url can carry characters URL decoding rejects outright
-            // (semicolons and friends in CDN crop params), which killed
-            // the whole user decode. Take the string, then make a URL
-            // leniently. A bad picture URL must never block sign-in.
-            pfpURL = try container.decodeIfPresent(String.self, forKey: .pfpURL)
-                .flatMap { raw in
-                    URL(string: raw)
-                        ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
-                            .flatMap { URL(string: $0) }
-                }
+            pfpURL = lenientURL(try container.decodeIfPresent(String.self, forKey: .pfpURL))
             custodyAddress = try container.decodeIfPresent(String.self, forKey: .custodyAddress)
             bio = try container.decodeIfPresent(Profile.self, forKey: .profile)?.bio?.text
             followerCount = try container.decodeIfPresent(Int.self, forKey: .followerCount)

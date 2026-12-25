@@ -37,7 +37,7 @@ struct OnboardingView: View {
                 } header: {
                     Text("Post, reply, like, and follow as yourself.")
                 } footer: {
-                    Text("New here? Get your Hypersnap ID first, name and picture included. Already have one? Use it and approve Final Whistle with Face ID. Your existing Farcaster ID counts.")
+                    Text("New here? Get your Hypersnap ID first, name and picture included. Already have one? Use it, even if you created it on another device, and approve Final Whistle with Face ID.")
                 }
 
                 Section {

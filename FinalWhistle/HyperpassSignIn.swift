@@ -249,7 +249,7 @@ struct HyperpassSignInView: View {
             Text("Post, reply, like, and follow as yourself.")
                 .font(.headline)
                 .foregroundStyle(Color.fwText)
-            Text("Your Hypersnap ID works in Final Whistle and other apps. Your existing Farcaster ID counts. No seed phrase to type here.")
+            Text("Pick any of your Hypersnap IDs, even one you created on another device. Your existing Farcaster ID counts. No seed phrase to type here.")
                 .font(.footnote)
                 .foregroundStyle(Color.fwMuted)
             Button {
@@ -301,7 +301,7 @@ struct HyperpassSignInView: View {
             Text("Now connect Final Whistle.")
                 .font(.headline)
                 .foregroundStyle(Color.fwText)
-            Text("Approve once with Face ID. Final Whistle can then post, like, follow, and update your profile for 30 days. Revoke anytime in Hyperpass.")
+            Text("Pick your ID and approve once with Face ID. Final Whistle can then post, like, follow, and update your profile for 30 days. Revoke anytime in Hyperpass.")
                 .font(.footnote)
                 .foregroundStyle(Color.fwMuted)
             Button {

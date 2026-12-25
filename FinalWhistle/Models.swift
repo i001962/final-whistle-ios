@@ -67,7 +67,16 @@ struct CastAuthor: Codable, Hashable {
         fid = try container.decode(FID.self, forKey: .fid)
         username = try container.decodeIfPresent(String.self, forKey: .username)
         displayName = try container.decodeIfPresent(String.self, forKey: .displayName)
-        pfpURL = try container.decodeIfPresent(URL.self, forKey: .pfpURL)
+        // pfp_url can carry characters URL decoding rejects outright
+            // (semicolons and friends in CDN crop params), which killed
+            // the whole user decode. Take the string, then make a URL
+            // leniently. A bad picture URL must never block sign-in.
+            pfpURL = try container.decodeIfPresent(String.self, forKey: .pfpURL)
+                .flatMap { raw in
+                    URL(string: raw)
+                        ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+                            .flatMap { URL(string: $0) }
+                }
         bio = try container.decodeIfPresent(Profile.self, forKey: .profile)?.bio?.text
         followerCount = try container.decodeIfPresent(Int.self, forKey: .followerCount)
         followingCount = try container.decodeIfPresent(Int.self, forKey: .followingCount)
@@ -322,7 +331,16 @@ struct UserResponse: Decodable {
             fid = try container.decode(FID.self, forKey: .fid)
             username = try container.decodeIfPresent(String.self, forKey: .username)
             displayName = try container.decodeIfPresent(String.self, forKey: .displayName)
-            pfpURL = try container.decodeIfPresent(URL.self, forKey: .pfpURL)
+            // pfp_url can carry characters URL decoding rejects outright
+            // (semicolons and friends in CDN crop params), which killed
+            // the whole user decode. Take the string, then make a URL
+            // leniently. A bad picture URL must never block sign-in.
+            pfpURL = try container.decodeIfPresent(String.self, forKey: .pfpURL)
+                .flatMap { raw in
+                    URL(string: raw)
+                        ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+                            .flatMap { URL(string: $0) }
+                }
             custodyAddress = try container.decodeIfPresent(String.self, forKey: .custodyAddress)
             bio = try container.decodeIfPresent(Profile.self, forKey: .profile)?.bio?.text
             followerCount = try container.decodeIfPresent(Int.self, forKey: .followerCount)

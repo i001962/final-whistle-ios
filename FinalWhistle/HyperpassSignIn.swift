@@ -68,6 +68,7 @@ enum HyperpassService {
     enum ServiceError: Error, LocalizedError {
         case badResponse
         case http(Int)
+        case rateLimited(Int)
         case denied
         case expired
         case cancelled
@@ -79,6 +80,8 @@ enum HyperpassService {
                 return "Hyperpass sent a response Final Whistle could not read. Try again."
             case .http(let code):
                 return "Hyperpass could not start sign-in (error \(code)). Try again in a minute."
+            case .rateLimited(let seconds):
+                return "Too many sign-in attempts in a row. Wait about \(seconds) seconds, then tap Use my Hypersnap ID again. Nothing was granted."
             case .denied:
                 return "Nothing was granted. You can try again when you are ready."
             case .expired:
@@ -91,7 +94,36 @@ enum HyperpassService {
         }
     }
 
+    /// Reuse a live pairing request for the same signer instead of
+    /// creating a new one on every tap. The server caps request
+    /// creation at 3 per 5 minutes per signer public key, and the
+    /// pending signer is deliberately reused across retries, so
+    /// recreating the request each time burns that cap and the user
+    /// gets a 429 for doing the normal thing.
+    private static func cachedRequest(signerPublicKeyHex: String) -> PairingCreated? {
+        let defaults = UserDefaults.standard
+        guard defaults.string(forKey: "hyperpassPairingPubkey") == signerPublicKeyHex,
+              let id = defaults.string(forKey: "hyperpassPairingId"),
+              let approveUrl = defaults.string(forKey: "hyperpassPairingApproveUrl") else {
+            return nil
+        }
+        let expires = defaults.double(forKey: "hyperpassPairingExpires")
+        guard expires > Date().timeIntervalSince1970 + 30 else { return nil }
+        return PairingCreated(id: id, approveUrl: approveUrl, expires: expires * 1000)
+    }
+
+    static func clearCachedRequest() {
+        let defaults = UserDefaults.standard
+        for key in ["hyperpassPairingPubkey", "hyperpassPairingId",
+                    "hyperpassPairingApproveUrl", "hyperpassPairingExpires"] {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     static func createRequest(signerPublicKeyHex: String) async throws -> PairingCreated {
+        if let cached = cachedRequest(signerPublicKeyHex: signerPublicKeyHex) {
+            return cached
+        }
         let body = PairingRequest(
             pubkey: signerPublicKeyHex,
             app: "Final Whistle",
@@ -110,6 +142,11 @@ enum HyperpassService {
         request.httpBody = try JSONEncoder().encode(body)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServiceError.badResponse }
+        if http.statusCode == 429 {
+            struct RateLimited: Decodable { let retryAfterSeconds: Int? }
+            let wait = (try? JSONDecoder().decode(RateLimited.self, from: data))?.retryAfterSeconds ?? 60
+            throw ServiceError.rateLimited(max(wait, 5))
+        }
         guard (200...299).contains(http.statusCode) else { throw ServiceError.http(http.statusCode) }
         let created = try JSONDecoder().decode(PairingCreated.self, from: data)
         guard let approve = URL(string: created.approveUrl),
@@ -117,6 +154,13 @@ enum HyperpassService {
               approve.host == origin.host else {
             throw ServiceError.badResponse
         }
+        let defaults = UserDefaults.standard
+        defaults.set(signerPublicKeyHex, forKey: "hyperpassPairingPubkey")
+        defaults.set(created.id, forKey: "hyperpassPairingId")
+        defaults.set(created.approveUrl, forKey: "hyperpassPairingApproveUrl")
+        // Server expires is epoch milliseconds. Cache a little short
+        // of it so a reused request is never already dead.
+        defaults.set((created.expires ?? 0) / 1000 - 15, forKey: "hyperpassPairingExpires")
         return created
     }
 

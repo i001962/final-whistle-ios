@@ -67,6 +67,7 @@ enum HyperpassService {
 
     enum ServiceError: Error, LocalizedError {
         case badResponse
+        case badField(String)
         case http(Int)
         case rateLimited(Int)
         case denied
@@ -78,6 +79,8 @@ enum HyperpassService {
             switch self {
             case .badResponse:
                 return "Hyperpass sent a response Final Whistle could not read. Try again."
+            case .badField(let field):
+                return "Hyperpass sent a response Final Whistle could not read (\(field)). Nothing was granted. Screenshot this and try again."
             case .http(let code):
                 return "Hyperpass could not start sign-in (error \(code)). Try again in a minute."
             case .rateLimited(let seconds):
@@ -120,6 +123,22 @@ enum HyperpassService {
         }
     }
 
+    static func fieldName(_ error: Error) -> String {
+        guard let decodeError = error as? DecodingError else { return "unknown" }
+        let context: DecodingError.Context
+        switch decodeError {
+        case .typeMismatch(_, let ctx), .valueNotFound(_, let ctx),
+             .keyNotFound(_, let ctx), .dataCorrupted(let ctx):
+            context = ctx
+        @unknown default:
+            return "unknown"
+        }
+        let path = context.codingPath.map { key in
+            key.intValue.map { "[\($0)]" } ?? key.stringValue
+        }.joined(separator: ".")
+        return path.isEmpty ? context.debugDescription : path
+    }
+
     static func createRequest(signerPublicKeyHex: String) async throws -> PairingCreated {
         if let cached = cachedRequest(signerPublicKeyHex: signerPublicKeyHex) {
             return cached
@@ -152,7 +171,7 @@ enum HyperpassService {
         do {
             created = try JSONDecoder().decode(PairingCreated.self, from: data)
         } catch {
-            throw ServiceError.badResponse
+            throw ServiceError.badField(fieldName(error))
         }
         guard let approve = URL(string: created.approveUrl),
               approve.scheme == "https",
@@ -182,7 +201,7 @@ enum HyperpassService {
         do {
             return try JSONDecoder().decode(PairingStatus.self, from: data)
         } catch {
-            throw ServiceError.badResponse
+            throw ServiceError.badField(fieldName(error))
         }
     }
 }
@@ -429,6 +448,7 @@ struct HyperpassSignInView: View {
         guard !busy else { return }
         busy = true
         errorText = nil
+        let returnStep = step
         step = .connecting
         statusText = "Preparing sign-in…"
         defer { busy = false }
@@ -448,9 +468,9 @@ struct HyperpassSignInView: View {
             }
         } catch {
             errorText = error is DecodingError
-                ? "Hyperpass sent a response Final Whistle could not read. Nothing was granted. Try again."
+                ? "Final Whistle could not read the response (\(HyperpassService.fieldName(error))). Nothing was granted. Screenshot this and try again."
                 : error.localizedDescription
-            step = .connectReady
+            step = returnStep == .connecting ? .choose : returnStep
         }
     }
 

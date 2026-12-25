@@ -481,6 +481,7 @@ struct HyperpassSignInView: View {
             pollErrors = 0
             switch status.status {
             case "approved":
+                HyperpassService.clearCachedRequest()
                 guard let fid = status.fid else {
                     throw HyperpassService.ServiceError.badResponse
                 }
@@ -493,12 +494,15 @@ struct HyperpassSignInView: View {
                 )
                 return
             case "denied":
+                HyperpassService.clearCachedRequest()
                 webSession.dismiss()
                 throw HyperpassService.ServiceError.denied
             case "expired":
+                HyperpassService.clearCachedRequest()
                 webSession.dismiss()
                 throw HyperpassService.ServiceError.expired
             case "fresh-signer":
+                HyperpassService.clearCachedRequest()
                 webSession.dismiss()
                 throw HyperpassService.ServiceError.freshSigner
             default:
